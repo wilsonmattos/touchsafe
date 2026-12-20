@@ -32,8 +32,9 @@ jobs:
           if [ -z "$newest" ] || [ "${newest%%.*}" -lt 26 ]; then echo "::error::No Xcode 26 or newer on this runner (newest: ${newest:-none})"; exit 1; fi
           echo "DEVELOPER_DIR=/Applications/Xcode_$newest.app/Contents/Developer" >> "$GITHUB_ENV"
           DEVELOPER_DIR="/Applications/Xcode_$newest.app/Contents/Developer" xcodebuild -version
-      # A hosted runner is a virtual Mac without a Secure Enclave. The one T-24 test that makes a key in it cannot be
-      # checked here, and says so. Exactly that failure with exactly that message is let through. Anything else fails.
+      # A hosted runner is a virtual Mac, with no Secure Enclave or with no enrolled faces or fingers. The one T-24 test that
+      # makes a key that needs a person cannot be checked here, and says so. Exactly that failure with exactly that message
+      # is let through. Anything else fails.
       - name: Logic tests
         run: |
           allowed='FAILED T-24 the key is made in the Secure Enclave and needs a person - this Mac has no Secure Enclave, so this cannot be checked here'
@@ -44,7 +45,7 @@ jobs:
           if [ "$status" != 0 ]; then
             if grep '^FAILED' test.log | grep -vxF "$allowed"; then echo "::error::A test failed."; exit 1; fi
             if ! grep -qxF "$allowed" test.log; then echo "::error::test.sh failed without saying which test."; exit 1; fi
-            echo "::warning::T-24 was not checked: this runner has no Secure Enclave. Run bash test.sh T-24 on a Mac with Touch ID."
+            echo "::warning::T-24 was not checked: this runner is a virtual Mac. Run bash test.sh T-24 on a Mac with Touch ID."
           fi
       # ios and demo build the iPhone app. They run in the job below.
       - name: Rule checks and the Mac app as it is released

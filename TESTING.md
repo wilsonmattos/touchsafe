@@ -14,7 +14,7 @@ Compiles everything in `Core/` with the tests in `Tests/` into one program and r
 - The program runs in a scratch home folder of its own. Settings are kept in memory. No test reaches the real home folder, Keychain, iCloud, clipboard or network, and two tests (`T-16`) check exactly that, down to the bytes of the test program.
 - Some tests end the program in the middle of a save on purpose and start it again, to prove that a crash leaves the last saved vault readable.
 - A test that hangs fails after 15 minutes instead of waiting for good.
-- **`T-24` needs a Mac with a Secure Enclave and an unlocked screen.** It makes a key in the security chip and checks that it needs a person. On a Mac without one, such as a virtual Mac, the first `T-24` test fails with "this Mac has no Secure Enclave, so this cannot be checked here". While the screen is locked, macOS refuses the key and the test says so. Neither is a pass: nothing was checked.
+- **`T-24` needs a Mac with a Secure Enclave and an unlocked screen.** It makes a key in the security chip and checks that it needs a person. On a Mac without one, the first `T-24` test fails with "this Mac has no Secure Enclave, so this cannot be checked here". So does a virtual Mac whose Secure Enclave makes keys but which has no enrolled faces or fingers: macOS refuses the key there with LocalAuthentication code -1000 before anybody could be asked. On a real Mac that answer, like any other, fails the test. While the screen is locked, macOS refuses the key and the test says so. Neither is a pass: nothing was checked.
 - Reading pictures uses the Mac's own text recognizer. On a very busy Mac the first reading can take a while.
 
 ### The rules: `bash check.sh`
@@ -67,7 +67,7 @@ Plays random histories of several devices that add, change, delete and put back 
 
 Every pull request and every change to `main` runs [`.github/workflows/test.yml`](.github/workflows/test.yml) on a GitHub-hosted Mac, with no secrets and no signing:
 
-- **Build and test:** `test.sh`, every word of `check.sh` except `ios` and `demo`, and `Mac/test.sh`. A hosted Mac is a virtual Mac without a Secure Enclave, so the one `T-24` test that needs the chip cannot be checked there. The workflow lets exactly that test fail with exactly that message, and fails on anything else. Run `bash test.sh T-24` on a Mac with Touch ID to check it.
+- **Build and test:** `test.sh`, every word of `check.sh` except `ios` and `demo`, and `Mac/test.sh`. A hosted Mac is a virtual Mac with no enrolled faces or fingers, so the one `T-24` test that makes a key that needs a person cannot be checked there. The workflow lets exactly that test fail with exactly that message, and fails on anything else. Run `bash test.sh T-24` on a Mac with Touch ID to check it.
 - **iPhone and iPad app:** `check.sh ios demo`, and `iOS/sim.sh build`, which builds the app and its tap tests for the simulator without running them. It is a job of its own, so trouble with the iOS platform on the runner never holds up a change to the logic.
 
 ## What only real devices can show

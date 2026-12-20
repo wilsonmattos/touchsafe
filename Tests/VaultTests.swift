@@ -32,6 +32,27 @@ private func unlocked<T>(_ work: () throws -> T) throws -> T {
     do { return try work() } catch { throw isLocked(error) ? Failed(message:locked) : error }
 }
 
+// Without the chip, or on a virtual Mac, a key that needs a person cannot be made at all. Nothing is checked then, and
+// the test says so in these words, which the workflow of the project lets through exactly.
+private let noEnclave = "this Mac has no Secure Enclave, so this cannot be checked here"
+// A virtual Mac, such as a hosted test runner, can make keys in its Secure Enclave but has no store of enrolled faces
+// or fingers. LocalAuthentication then refuses a key that needs a person with code -1000 ("Failed to get bio catacomb
+// UUID"), before anybody could be asked. On a real Mac every refusal still fails the test.
+private let noFacesOrFingers = -1000
+private func cannotBeChecked(_ error: Error,virtual: Bool) -> Bool {
+    let e = error as NSError
+    return virtual && e.domain == LAError.errorDomain && e.code == noFacesOrFingers
+}
+private let isVirtualMac: Bool = {
+    var present: Int32 = 0, size = MemoryLayout<Int32>.size
+    if sysctlbyname("kern.hv_vmm_present",&present,&size,nil,0) == 0, present == 1 { return true }
+    var length = 0
+    guard sysctlbyname("hw.model",nil,&length,nil,0) == 0, length > 0 else { return false }
+    var model = [CChar](repeating:0,count:length)
+    guard sysctlbyname("hw.model",&model,&length,nil,0) == 0 else { return false }
+    return String(cString:model).hasPrefix("VirtualMac")        // the model of every Mac made by Apple's Virtualization
+}()
+
 enum VaultTests { @MainActor static func run() async {
     // Nothing real is reached
     await test("T-16 every folder of a test is in the scratch home") {
@@ -56,16 +77,28 @@ enum VaultTests { @MainActor static func run() async {
 
     // The key
     await test("T-24 the key is made in the Secure Enclave and needs a person") {
-        try expect(SecureEnclave.isAvailable,"this Mac has no Secure Enclave, so this cannot be checked here")
+        try expect(SecureEnclave.isAvailable,noEnclave)
         let file = try scratchFolder().appendingPathComponent("vault.v1")
         // The code of the app, up to the point where it would ask.
         do { _ = try unlocked { try DeviceVault.open(file,context:silent()) }; throw Failed(message:"a key opened without anybody") }
         catch let error as Failed { throw error }
-        catch { try expect((error as NSError).domain == LAError.errorDomain && (error as NSError).code == LAError.notInteractive.rawValue,"refused for another reason: \(error)") }
+        catch {
+            if cannotBeChecked(error,virtual:isVirtualMac) { throw Failed(message:noEnclave) }
+            try expect((error as NSError).domain == LAError.errorDomain && (error as NSError).code == LAError.notInteractive.rawValue,"refused for another reason\(isVirtualMac ? " on a virtual Mac" : ""): \(error)")
+        }
         // The same steps with a key that asks for nobody do work, so it is the person that was missing.
         _ = try unlocked {
             let free = try SecureEnclave.P256.KeyAgreement.PrivateKey(compactRepresentable:false,accessControl:control(.privateKeyUsage),authenticationContext:silent())
             return try free.sharedSecretFromKeyAgreement(with:P256.KeyAgreement.PrivateKey().publicKey)
+        }
+    }
+    await test("T-24 only a virtual Mac without faces or fingers is let off the test of the key, and only for that answer") {
+        let none = NSError(domain:LAError.errorDomain,code:noFacesOrFingers,userInfo:[NSDebugDescriptionErrorKey:"Failed to get bio catacomb UUID for user 501."])
+        try expect(cannotBeChecked(none,virtual:true),"a virtual Mac without faces or fingers fails the test")
+        try expect(!cannotBeChecked(none,virtual:false),"a real Mac is let off")
+        for other in [NSError(domain:LAError.errorDomain,code:LAError.notInteractive.rawValue),NSError(domain:LAError.errorDomain,code:LAError.biometryNotEnrolled.rawValue),
+                      NSError(domain:NSOSStatusErrorDomain,code:noFacesOrFingers),NSError(domain:"CryptoTokenKit",code:noFacesOrFingers)] {
+            try expect(!cannotBeChecked(other,virtual:true),"\(other) lets a virtual Mac off")
         }
     }
     await test("T-24 a locked screen fails the test of the key, and says so") {
