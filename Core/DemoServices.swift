@@ -448,7 +448,8 @@ enum DemoPictures {
     struct Looks { var tilt = 0.0, glare = false, faint = false, onLight = false, turns = 0 }
     static let modernFront = [Print(text:"Harbor Bank",x:100,y:150,size:92,font:"Helvetica-Bold"),Print(text:"Platinum Rewards",x:100,y:235,size:48),
                               Print(text:"ALEX MORGAN",x:100,y:900,size:56),Print(text:"debit",x:1330,y:800,size:44),Print(text:"VISA",x:1290,y:910,size:110,font:"Helvetica-BoldOblique")]
-    static let modernBack = [Print(text:"4000 0566 5566 5556",x:100,y:400,size:64,font:"Menlo"),Print(text:"VALID THRU 09/29",x:100,y:490,size:36),Print(text:"SECURITY CODE 407",x:560,y:490,size:36),
+    // Its number is small, as on a real card, and in a plain bold face: in Menlo the 6 reads as a b, and an older recognizer found no number.
+    static let modernBack = [Print(text:"4000 0566 5566 5556",x:100,y:400,size:64,font:"Helvetica-Bold"),Print(text:"VALID THRU 09/29",x:100,y:490,size:36),Print(text:"SECURITY CODE 407",x:560,y:490,size:36),
                              Print(text:"ALEX MORGAN",x:100,y:560,size:40),Print(text:"Customer service 1-800-555-0142",x:100,y:690,size:30),Print(text:"Outside the U.S. call collect 1-302-555-0199",x:100,y:735,size:30),
                              Print(text:"This card is issued by Harbor Bank, N.A., pursuant to a license from Visa U.S.A. Inc.",x:100,y:810,size:24),
                              Print(text:"Use of this card is subject to the agreement. harborbank.com",x:100,y:845,size:24),Print(text:"0093817  5520118  REV 03/24",x:100,y:940,size:20)]
