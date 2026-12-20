@@ -1,0 +1,479 @@
+import SwiftUI
+
+// iCloud: connecting, the Recovery Key, the devices and the daily copies. What it does is in Core/CloudModel.swift.
+
+// The group in Settings
+struct CloudSettings: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        let status = model.desk.status
+        if model.hasCloud {
+            Text("iCloud").sectionTitle()
+            VStack(alignment:.leading,spacing:0) {
+                if !status.on {
+                    Text(offText(status)).font(.body).foregroundStyle(status.gone || status.unfinished ? Theme.ink : Theme.soft).fixedSize(horizontal:false,vertical:true).padding(16)
+                    if status.unfinished { BigButton("Delete the Rest",kind:.plain) { model.openErase() }.padding([.horizontal,.bottom],16) }
+                    BigButton("Use iCloud",symbol:"icloud") { model.desk.page = .connect }.padding([.horizontal,.bottom],16)
+                } else {
+                    VStack(alignment:.leading,spacing:4) {
+                        Text(state(status)).font(.title3.weight(.semibold)).foregroundStyle(Theme.ink)
+                        if let problem = status.problem { Text(problem).font(.body).foregroundStyle(Theme.ink) }
+                        Text(received(status)).font(.body).foregroundStyle(Theme.soft)
+                    }
+                    .fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading).padding(16)
+                    .accessibilityElement(children:.combine)
+                    if status.otherAccount { line("Another Apple Account","Choose what to do") { model.desk.page = .connect } }
+                    if status.leftBehind { line("Connect with the New Recovery Key","TouchSafe was started over") { model.desk.page = .connect } }
+                    else if status.keyChanged { line("Type the New Recovery Key","It was changed on another device") { model.desk.page = .connect } }
+                    else if status.older != nil { line("Connect Your Other Device","It has another Recovery Key") { model.desk.page = .connect } }
+                    line("Recovery Key",status.passwordSaved ? "Kept somewhere else" : "Not saved yet") { model.desk.page = .password }
+                    line("Devices",nil) { model.openDevices() }
+                    line("Daily Copies","Take an item back") { model.openCopies() }
+                    line("Turn Off iCloud",nil) { model.desk.question = .off }
+                }
+            }
+            .slab()
+        }
+    }
+    private func offText(_ status: CloudStatus) -> String {
+        if status.unfinished { return "Deleting the iCloud copy did not finish, and part of it is still in iCloud. Nothing on this \(Device.name) was changed." }
+        if status.gone { return "The iCloud copy was deleted, on another device or in your iCloud settings, so iCloud was turned off here. Your items here are kept. Use iCloud to begin a new iCloud copy." }
+        return "Your items are only on this \(Device.name). With iCloud they are on all your devices, encrypted, and safe when this one is lost."
+    }
+    private func state(_ status: CloudStatus) -> String { status.otherAccount || status.leftBehind ? "iCloud is waiting for you" : status.unsent ? "Not sent to iCloud yet" : status.problem == nil ? "iCloud is on" : "iCloud needs a moment" }
+    private func received(_ status: CloudStatus) -> String {
+        guard let date = status.received else { return "Nothing has arrived from another device yet." }
+        return "Last change from another device: \(date.formatted(date:.abbreviated,time:.shortened))"
+    }
+    @ViewBuilder private func line(_ title: String,_ detail: String?,_ action: @escaping () -> Void) -> some View {
+        Hairline().padding(.leading,16)
+        CloudLine(title:title,detail:detail,action:action)
+    }
+}
+
+private struct CloudLine: View {
+    let title: String, detail: String?, action: () -> Void
+    var body: some View {
+        Button(action:action) {
+            HStack(spacing:12) {
+                VStack(alignment:.leading,spacing:2) {
+                    Text(title).font(.title3).foregroundStyle(Theme.ink)
+                    if let detail { Text(detail).font(.body).foregroundStyle(Theme.soft) }
+                }
+                .multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
+                Image(systemName:"chevron.right").font(.body.weight(.semibold)).foregroundStyle(Theme.faint).accessibilityHidden(true)
+            }
+            .padding(.horizontal,16).padding(.vertical,10).frame(minHeight:Metrics.button)
+        }
+        .buttonStyle(RowStyle())
+        .accessibilityLabel([title,detail].compactMap { $0 }.joined(separator:", "))
+    }
+}
+
+// Below the list, only when something needs the person: a change that does not get out, or a question.
+struct CloudNote: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        let status = model.desk.status
+        if status.on, status.otherAccount || status.problem != nil {
+            VStack(spacing:0) {
+                CloudLine(title:status.otherAccount ? "Another Apple Account" : status.leftBehind ? "Connect with the New Recovery Key" : status.keyChanged ? "Type the New Recovery Key" : status.older != nil ? "Connect Your Other Device" : status.unsent ? "Not sent to iCloud yet" : "iCloud",detail:status.otherAccount ? "Choose what to do" : status.problem) {
+                    if status.otherAccount || status.older != nil { model.desk.page = .connect } else { model.settings = true }
+                }
+            }
+            .slab().padding(.top,20)
+        } else if !status.on, status.gone || status.unfinished {
+            VStack(spacing:0) {
+                CloudLine(title:status.unfinished ? "iCloud Copy Partly Deleted" : "iCloud Copy Deleted",detail:status.unfinished ? "Part of it is still in iCloud" : "Your items here are kept") { model.settings = true }
+            }
+            .slab().padding(.top,20)
+        }
+    }
+}
+
+extension View {
+    // The pages of iCloud and its questions, over whatever is in front
+    func cloudPages(when front: Bool) -> some View { modifier(CloudPages(front:front)) }
+}
+private struct CloudPages: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let front: Bool
+    func body(content: Content) -> some View {
+        content
+            .sheetOver(item:Binding(get:{ front ? model.desk.page : nil },set:{ if front { model.desk.page = $0 } })) { page in
+                Group {
+                    switch page { case .connect: ConnectPage(); case .password: PasswordPage(); case .devices: DevicesPage(); case .copies: CopiesPage(); case .pin: PinPage(); case .erase: ErasePage() }
+                }
+                .tint(Theme.accent).presentationBackground(Theme.paper).interactiveDismissDisabled(model.desk.working || page == .password || page == .pin)
+                .messages(when:!model.showsCover)
+            }
+            .cloudQuestion(when:front && model.desk.page == nil)
+    }
+}
+private extension View {
+    func cloudQuestion(when front: Bool) -> some View { modifier(CloudQuestion(front:front)) }
+    func page() -> some View { foregroundStyle(Theme.ink).padding(.horizontal,Metrics.gap).padding(.top,28).padding(.bottom,Metrics.gap).column() }
+}
+private struct CloudQuestion: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let front: Bool
+    func body(content: Content) -> some View {
+        content.overlay {
+            if front, let question = model.desk.question {
+                Panel(title:question.title,text:question.text(Date())) {
+                    if let other = question.other {
+                        // Three ways, one above the other: the strong one is still the safe one.
+                        VStack(spacing:10) {
+                            BigButton(question.go,kind:.plain) { Task { await model.answerCloud() } }
+                            BigButton(other,kind:.plain) { model.openErase() }
+                            BigButton(question.stay) { model.desk.question = nil }
+                        }
+                    } else {
+                        BigButton(question.go,kind:.plain) { Task { await model.answerCloud() } }
+                        BigButton(question.stay) { model.desk.question = nil }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// What iCloud holds right now, one state at a time, with the button that fits it
+private struct ConnectPage: View {
+    @Environment(AppModel.self) private var model
+    @State private var finding = CloudFinding.looking
+    @State private var typed = ""
+    private var other: Bool { model.desk.status.otherAccount }
+    private var older: Bool { model.desk.status.older != nil }      // connected, and another device has an older password
+    private var behind: Bool { model.desk.status.leftBehind }       // connected, and a Start Over elsewhere set its password aside
+    private var changed: Bool { model.desk.status.keyChanged }      // connected, and another device changed the password
+    private var busy: Bool { model.desk.working }
+    var body: some View {
+        ScrollView {
+            VStack(spacing:20) {
+                Image(systemName:symbol).font(.system(size:60,weight:.medium)).foregroundStyle(Theme.accent).frame(height:76).accessibilityHidden(true)
+                Text(title).font(.title.bold()).accessibilityAddTraits(.isHeader)
+                Text(text).font(.title3).foregroundStyle(Theme.soft)
+                if waits || busy { ProgressView().controlSize(.large).accessibilityLabel("Working") }
+                if needsPassword, !busy {
+                    PasswordField(text:$typed) { use(typed) }
+                    BigPasteButton([.plainText]) { copied in Task { if let text = try? await Incoming.text(copied) { typed = text; use(text) } } }
+                }
+                if let problem = model.desk.problem { ProblemLabel(problem) }
+                if mayStartOver { QuietChoice(lead:"Lost your Recovery Key?",title:"Start Over in iCloud",question:.startOver) }
+            }
+            .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+            .page()
+        }
+        .paper()
+        .safeAreaInset(edge:.bottom,spacing:0) { if model.desk.question == nil { BottomBar { buttons } } }
+        .cloudQuestion(when:true)
+        .task { for await answer in model.searchCloud() where answer != finding { finding = answer; AccessibilityNotification.Announcement(title).post() } }
+    }
+    private var needsPassword: Bool { switch finding { case .needsPassword, .asksPassword: return true; default: return false } }
+    // Only on a device that is not connected and finds files that it cannot open. A connected one turns iCloud off first.
+    private var mayStartOver: Bool {
+        guard !busy, !model.desk.status.on else { return false }
+        switch finding { case .needsPassword(let n), .asksPassword(let n): return n > 0; default: return false }
+    }
+    private var waits: Bool { switch finding { case .looking, .downloading: return true; default: return false } }
+    private var symbol: String {
+        switch finding { case .off: return "icloud.slash"; case .looking, .nothing: return "icloud"; case .downloading: return "icloud.and.arrow.down"; case .ready: return "checkmark.icloud"; case .needsPassword, .asksPassword: return "key.icloud" }
+    }
+    private var title: String {
+        if busy { return "Connecting" }
+        if other, finding != .off { return "This is another Apple Account" }
+        if behind, finding != .off { return "TouchSafe was started over" }
+        if changed, finding != .off { return "Your Recovery Key was changed" }
+        if older, finding != .off { return "Your other device is here" }
+        if model.desk.status.gone, finding == .nothing { return "Your iCloud copy was deleted" }
+        switch finding {
+        case .off: return "iCloud Drive is off"
+        case .looking: return "Looking in iCloud"
+        case .downloading: return "Getting your items"
+        case .ready(0): return "Your items are on their way"
+        case .ready: return "Your items are in iCloud"
+        case .needsPassword: return "One more step"
+        case .asksPassword: return "\(model.unlockName) was changed"
+        case .nothing: return "Your items on all your devices"
+        }
+    }
+    private var text: String {
+        if busy { return "Your items appear in a moment." }
+        let missing = model.desk.status.onlyInOther, only = missing == 0 ? "" : missing == 1 ? " 1 picture is only in the old iCloud." : " \(missing) pictures are only in the old iCloud."
+        if other, finding == .nothing { return "Your items were kept in the iCloud of another account. Nothing was sent to this one.\(only) Do you want to use this iCloud now?" }
+        if other, finding != .off { return "Your items were kept in the iCloud of another account. This one has TouchSafe files too.\(only) Connect to bring both together, or sign in with the old account again." }
+        if changed, finding != .off {
+            let start = "The Recovery Key was changed on another device. Connect with the new one, and this \(Device.name) seals its files in iCloud again with it. Nothing is lost."
+            switch finding { case .needsPassword, .asksPassword: return start+" Type it. On that device it is in Settings, under Recovery Key."; default: return start }
+        }
+        if behind, finding != .off {
+            let start = "Another device started TouchSafe in iCloud over, with a new Recovery Key. Nothing was erased, and your items here are kept. Connect with the new Recovery Key, and they come together with the others."
+            switch finding { case .needsPassword, .asksPassword: return start+" Type it. On that device it is in Settings, under Recovery Key."; default: return start }
+        }
+        if model.desk.status.gone, finding == .nothing { return "It was deleted on another device or in your iCloud settings. Your items here are kept. Turn On begins a new iCloud copy with a new Recovery Key, and your items here go into it." }
+        if older, finding != .off {
+            let start = "Both devices made a Recovery Key before they found each other. Connect, and your items come together with the older Recovery Key. Nothing is lost."
+            switch finding { case .needsPassword, .asksPassword: return start+" Type that Recovery Key. On your other device it is in Settings, under Recovery Key."; default: return start }
+        }
+        switch finding {
+        case .off: return CloudWords.off
+        case .looking: return "This can take a minute on a new \(Device.name)."
+        case .downloading(let n): return n == 1 ? "1 file is on its way." : "\(n) files are on their way."
+        case .ready(0): return "The Recovery Key is here already. Connect now, and your items appear as soon as iCloud brings them."
+        case .ready: return "They are encrypted. Connect to use them on this \(Device.name)."
+        case .needsPassword: return "The Recovery Key has not arrived from iCloud Keychain. Wait a moment, or type it. On your other device it is in Settings, under Recovery Key."
+        case .asksPassword: return "Type your Recovery Key once. Then this \(Device.name) connects."
+        case .nothing: return "TouchSafe keeps them in your own iCloud, encrypted, so only you can read them. A new device gets them from there, and they are safe when this \(Device.name) is lost."
+        }
+    }
+    @ViewBuilder private var buttons: some View {
+        let later = BigButton("Not Now",kind:.plain) { model.desk.page = nil }.disabled(busy)
+        switch finding {
+        case .looking, .downloading: later
+        case .off: later; BigButton("Open Settings",symbol:"gear") { model.openSettings() }
+        case .ready: later; BigButton("Connect",symbol:"icloud",busy:busy) { Task { await model.connect(password:nil) } }
+        case .needsPassword, .asksPassword: later; BigButton("Connect",symbol:"icloud",busy:busy) { use(typed) }.disabled(typed.isEmpty)
+        case .nothing where other: later; BigButton("Use It",symbol:"icloud",busy:busy) { Task { await model.useThisAccount() } }
+        case .nothing: later; BigButton("Turn On",symbol:"icloud",busy:busy) { Task { await model.startCloud() } }
+        }
+    }
+    private func use(_ password: String) { if !password.isEmpty { Task { await model.connect(password:password) } } }
+}
+
+// Delete the iCloud Copy: what it erases, what still needs the copy, and the result. See CloudDesk.erase and Design/PHOTOS.md.
+private struct ErasePage: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        let desk = model.desk, rest = !desk.status.on && desk.status.unfinished
+        ScrollView {
+            VStack(alignment:.leading,spacing:20) {
+                if let erased = desk.erased {
+                    Text(!erased.finished ? "The iCloud copy is partly deleted" : "The iCloud copy is deleted").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    Text(erased.words).font(.title3)
+                    Text("Your items stay on this \(Device.name), and iCloud is off here. You can turn it on again at any time, as a new start with a new Recovery Key.").font(.title3).foregroundStyle(Theme.soft)
+                } else {
+                    Text(rest ? "Delete the rest of the iCloud copy?" : "Delete the iCloud copy?").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    Text("Everything TouchSafe keeps in your iCloud is erased: the files of your devices, the daily copies, all pictures and files, and any Set Aside folders. This cannot be undone.").font(.title3)
+                    Text("Your items, pictures and files stay on this \(Device.name). Your other devices keep their own items, but stop syncing.").font(.title3).foregroundStyle(Theme.soft)
+                    if !rest { needs(desk.erase) }
+                }
+                if let problem = desk.problem { ProblemLabel(problem) }
+            }
+            .fixedSize(horizontal:false,vertical:true).page()
+        }
+        .paper().cloudQuestion(when:true)
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            if desk.question == nil {
+                BottomBar {
+                    if desk.erased != nil { BigButton("Done") { model.desk.page = nil } } else {
+                        BigButton("Cancel",kind:.plain) { model.desk.page = nil }.disabled(desk.working)
+                        BigButton(rest ? "Delete the Rest" : "Delete",symbol:"trash",busy:desk.working) { Task { await model.eraseCloud(rest:rest) } }
+                            .disabled(!rest && desk.erase?.mayErase != true)
+                    }
+                }
+            }
+        }
+    }
+    // What still needs the iCloud copy. Delete stays unavailable until nothing does.
+    @ViewBuilder private func needs(_ check: EraseCheck?) -> some View {
+        if let check {
+            if let problem = check.problem { ProblemLabel(problem) }
+            if !check.devices.isEmpty {
+                Text(check.devices.count == 1 ? "This device may still use iCloud. Turn iCloud off there first, or remove it here." : "These devices may still use iCloud. Turn iCloud off on each first, or remove it here.")
+                    .font(.title3.weight(.semibold))
+                ForEach(check.devices) { device in
+                    VStack(alignment:.leading,spacing:12) {
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(device.name).font(.title3.weight(.semibold))
+                            Text(device.lastSeen.map { "Last used \($0.formatted(date:.abbreviated,time:.omitted))" } ?? "Not in iCloud right now").font(.body).foregroundStyle(Theme.soft)
+                        }
+                        .accessibilityElement(children:.combine)
+                        BigButton("Remove",kind:.plain) { model.desk.question = .remove(device) }.accessibilityLabel("Remove \(device.name)")
+                    }
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(16).slab()
+                }
+            }
+            if check.notHere > 0 {
+                ProblemLabel("\(check.notHere == 1 ? "1 picture or file" : "\(check.notHere) pictures and files") of your items \(check.notHere == 1 ? "has" : "have") not arrived on this \(Device.name) yet, and iCloud may have the only other copy. Wait until they are here.")
+            }
+            if check.mayErase { Label("No other device uses iCloud now.",systemImage:"checkmark.circle").font(.title3).foregroundStyle(Theme.ink) }
+            else { QuietChoice(title:"Check Again") { model.checkErase() } }
+        } else {
+            HStack(spacing:12) { ProgressView(); Text("Looking at your devices in iCloud").font(.title3).foregroundStyle(Theme.soft) }.accessibilityElement(children:.combine)
+        }
+    }
+}
+
+// A quiet choice below the rest of a page, for something done rarely. With a question it asks first, see CloudDesk.Question.
+private struct QuietChoice: View {
+    @Environment(AppModel.self) private var model
+    let lead: String?, title: String, question: CloudDesk.Question?, act: () -> Void
+    init(lead: String? = nil,title: String,question: CloudDesk.Question) { (self.lead,self.title,self.question,act) = (lead,title,question,{}) }
+    init(title: String,_ act: @escaping () -> Void) { (lead,self.title,question,self.act) = (nil,title,nil,act) }
+    var body: some View {
+        VStack(spacing:0) {
+            if let lead { Text(lead).font(.body).foregroundStyle(Theme.soft) }
+            Button { model.desk.problem = nil; if let question { model.desk.question = question } else { act() } } label: {
+                Text(title).font(.body.weight(.semibold)).foregroundStyle(Theme.accent)
+                    .frame(maxWidth:.infinity,minHeight:Metrics.target).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).hoverEffect(.highlight)
+        }
+        .padding(.top,8)
+    }
+}
+
+struct PasswordField: View {
+    @Binding var text: String
+    let done: () -> Void
+    var body: some View {
+        TextField("",text:$text,prompt:Text("Recovery Key").foregroundStyle(Theme.soft))
+            .textFieldStyle(.plain).font(.system(.title3,design:.monospaced)).foregroundStyle(Theme.ink).multilineTextAlignment(.center)
+            .autocorrectionDisabled().textInputAutocapitalization(.characters).submitLabel(.done).onSubmit(done)
+            .padding(.horizontal,16).frame(minHeight:Metrics.button)
+            .background(Theme.raised,in:RoundedRectangle(cornerRadius:Metrics.corner,style:.continuous))        // also seen on a dark sheet
+            .overlay(RoundedRectangle(cornerRadius:Metrics.corner,style:.continuous).strokeBorder(Theme.hairline,lineWidth:1))
+            .accessibilityLabel("Recovery Key")
+    }
+}
+
+// Right after iCloud was turned on, and from Settings
+private struct PasswordPage: View {
+    @Environment(AppModel.self) private var model
+    private func rows(_ password: String) -> String {       // two rows of three groups
+        let groups = password.split(separator:"-")
+        return groups.count == 6 ? groups.prefix(3).joined(separator:"-")+"-\n"+groups.suffix(3).joined(separator:"-") : password
+    }
+    var body: some View {
+        let saved = model.desk.status.passwordSaved
+        ScrollView {
+            VStack(alignment:.leading,spacing:20) {
+                Text("Your Recovery Key").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                Text(saved ? "It opens your items on a new device and after \(model.unlockName) was changed." : "Write it down now, or put it into a password manager. Without it nobody can open your items when all your devices are lost, not even you.")
+                    .font(.title3).foregroundStyle(Theme.soft)
+                // The key lives in the model, so the cover that Face ID's question brings and takes away leaves it in view.
+                // Touched, it is covered again.
+                if let key = model.desk.key, !model.showsCover {
+                    Button { model.hideRecoveryKey() } label: {
+                        Text(rows(key)).font(.system(.title2,design:.monospaced).weight(.semibold)).foregroundStyle(Theme.ink).multilineTextAlignment(.leading)
+                            .frame(maxWidth:.infinity,alignment:.leading).padding(20).slab()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children:.ignore)
+                    .accessibilityLabel("Recovery Key").accessibilityValue(key.map(String.init).joined(separator:" ")).accessibilityHint("Covers it").accessibilityAddTraits(.isButton)
+                    BigButton("Copy",symbol:"doc.on.doc",kind:.plain) { Task { await model.copyRecoveryKey() } }
+                } else { BigButton("Show Recovery Key",symbol:"eye",kind:.plain) { Task { await model.showRecoveryKey() } } }
+                Text("It is not your Apple password.").font(.body).foregroundStyle(Theme.soft)
+                if let problem = model.desk.problem { ProblemLabel(problem) }
+                if mayChange { QuietChoice(title:"Change Recovery Key",question:.changeKey) }
+            }
+            .fixedSize(horizontal:false,vertical:true).page()
+        }
+        .paper()
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            if model.desk.question == nil {
+                BottomBar {
+                    if saved { BigButton("Done") { model.desk.page = nil } } else {
+                        BigButton("Later",kind:.plain) { model.desk.page = nil }
+                        BigButton("Saved",symbol:"checkmark",busy:model.desk.working) { Task { await model.passwordIsSaved() } }
+                    }
+                }
+            }
+        }
+        .cloudQuestion(when:true)
+    }
+    // Only while this device is connected and nothing else waits for the person about iCloud.
+    private var mayChange: Bool {
+        let status = model.desk.status
+        return status.on && !status.otherAccount && !status.leftBehind && status.older == nil && !model.desk.working
+    }
+}
+
+private struct DevicesPage: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:0) {
+                Text("Devices").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                Text("Remove a device only when you do not use it anymore.").font(.title3).foregroundStyle(Theme.soft).padding(.top,6).padding(.bottom,20)
+                ForEach(model.desk.devices) { device in
+                    VStack(alignment:.leading,spacing:12) {
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(device.name).font(.title3.weight(.semibold))
+                            Text(device.isThis ? "This device" : seen(device)).font(.body).foregroundStyle(Theme.soft)
+                        }
+                        .accessibilityElement(children:.combine)
+                        if !device.isThis { BigButton("Remove",kind:.plain) { model.desk.question = .remove(device) }.accessibilityLabel("Remove \(device.name)") }
+                    }
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(16).slab().padding(.bottom,12)
+                }
+                if let problem = model.desk.problem { ProblemLabel(problem) }
+            }
+            .fixedSize(horizontal:false,vertical:true).page()
+        }
+        .paper().cloudQuestion(when:true)
+        .safeAreaInset(edge:.bottom,spacing:0) { if model.desk.question == nil { BottomBar { BigButton("Done") { model.desk.page = nil } } } }
+    }
+    private func seen(_ device: KnownDevice) -> String { device.lastSeen.map { "Last used \($0.formatted(date:.abbreviated,time:.omitted))" } ?? "Not in iCloud right now" }
+}
+
+private struct CopiesPage: View {
+    @Environment(AppModel.self) private var model
+    @State private var open: DailyCopy?
+    @State private var items: [Item] = []
+    var body: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:0) {
+                Text(open.map { day($0) } ?? "Daily Copies").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                Text(open == nil ? "One for each day with changes, the last 30. Open one to take an item back." : "Touch an item to put it back into your list.").font(.title3).foregroundStyle(Theme.soft).padding(.top,6).padding(.bottom,20)
+                if let problem = model.desk.problem { ProblemLabel(problem).padding(.bottom,16) }
+                if let copy = open {
+                    let gone = items.filter { item in !model.items.contains { $0.id == item.id } }
+                    if gone.isEmpty { Text("Everything in this copy is in your list.").font(.title3) } else { list(gone.map { ($0.id.uuidString,$0.shownTitle,$0.kind.title) }) { id in if let item = gone.first(where:{ $0.id.uuidString == id }) { Task { await model.bring(item,from:copy) } } } }
+                } else if model.desk.copies.isEmpty { Text("There is no daily copy yet.").font(.title3) } else {
+                    list(model.desk.copies.map { ($0.id,day($0),nil) }) { id in if let copy = model.desk.copies.first(where:{ $0.id == id }) { Task { items = await model.items(in:copy) ?? []; open = copy } } }
+                }
+            }
+            .fixedSize(horizontal:false,vertical:true).page()
+        }
+        .paper()
+        .safeAreaInset(edge:.bottom,spacing:0) { BottomBar { if open != nil { BigButton("Back",kind:.plain) { open = nil } }; BigButton("Done",busy:model.desk.working) { model.desk.page = nil } } }
+    }
+    private func list(_ rows: [(id: String,title: String,detail: String?)],_ action: @escaping (String) -> Void) -> some View {
+        VStack(spacing:0) { ForEach(rows,id:\.id) { row in if row.id != rows.first?.id { Hairline().padding(.leading,16) }; CloudLine(title:row.title,detail:row.detail) { action(row.id) } } }.slab()
+    }
+    private func day(_ copy: DailyCopy) -> String { var style = Date.FormatStyle(date:.long,time:.omitted); style.timeZone = TimeZone(identifier:"UTC")!; return copy.day.formatted(style) }
+}
+
+// In place of the lock screen's button after the enrolled faces changed
+struct NewFaceEntry: View {
+    @Environment(AppModel.self) private var model
+    @State private var typed = ""
+    @State private var problem: String?
+    @State private var busy = false
+    var body: some View {
+        VStack(spacing:12) {
+            if let problem { ProblemLabel(problem) }
+            PasswordField(text:$typed,done:open)
+            BigPasteButton([.plainText]) { copied in Task { if let text = try? await Incoming.text(copied) { typed = text; open() } } }
+            BigButton("Open",symbol:"lock.open",busy:busy,action:open).disabled(typed.isEmpty)
+        }
+    }
+    private func open() {
+        guard !busy, !typed.isEmpty else { return }
+        (busy,problem) = (true,nil)
+        Task { defer { busy = false }; do { try await model.prove(typed); typed = "" } catch { problem = error.localizedDescription; AccessibilityNotification.Announcement(error.localizedDescription).post() } }
+    }
+}
+
+private extension Incoming {
+    static func text(_ copied: [NSItemProvider]) async throws -> String {
+        guard let item = copied.first(where:{ $0.canLoadObject(ofClass:NSString.self) }) else { throw Trouble("There is no text on the clipboard. Copy it again.") }
+        return try await withCheckedThrowingContinuation { answer in
+            _ = item.loadObject(ofClass:NSString.self) { text,problem in
+                if let text = text as? String { answer.resume(returning:CardWords.edges(text)) } else { answer.resume(throwing:problem ?? Trouble("The text did not arrive. Try again.")) }
+            }
+        }
+    }
+}

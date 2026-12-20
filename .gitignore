@@ -1,0 +1,15 @@
+.DS_Store
+dist/
+.build/
+DerivedData/
+xcuserdata/
+signing/
+.env
+*.p12
+*.p8
+*.pem
+*.cer
+*.certSigningRequest
+*.provisionprofile
+*.mobileprovision
+*.touchsafe

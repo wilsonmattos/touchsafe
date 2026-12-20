@@ -1,0 +1,80 @@
+name: Test
+on:
+  pull_request:
+  push:
+    branches: [main]
+# Read-only, and no secrets: signing happens only on the maintainer's Mac.
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: Build and test
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # check.sh private reads the maintainer's commit messages, so every commit is fetched.
+          fetch-depth: 0
+      # The app uses the iOS 26 and macOS 26 SDKs, so it needs Xcode 26 or newer. The newest release on the runner is taken.
+      - name: Choose Xcode
+        run: |
+          newest=""
+          for app in /Applications/Xcode_*.app; do
+            name="${app##*/Xcode_}"; name="${name%.app}"
+            case "$name" in ''|*[!0-9.]*) continue ;; esac      # no betas and no release candidates
+            if [ -z "$newest" ] || [ "$(printf '%s\n%s\n' "$newest" "$name" | sort -V | tail -1)" = "$name" ]; then newest="$name"; fi
+          done
+          if [ -z "$newest" ] || [ "${newest%%.*}" -lt 26 ]; then echo "::error::No Xcode 26 or newer on this runner (newest: ${newest:-none})"; exit 1; fi
+          echo "DEVELOPER_DIR=/Applications/Xcode_$newest.app/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="/Applications/Xcode_$newest.app/Contents/Developer" xcodebuild -version
+      # A hosted runner is a virtual Mac without a Secure Enclave. The one T-24 test that makes a key in it cannot be
+      # checked here, and says so. Exactly that failure with exactly that message is let through. Anything else fails.
+      - name: Logic tests
+        run: |
+          allowed='FAILED T-24 the key is made in the Secure Enclave and needs a person - this Mac has no Secure Enclave, so this cannot be checked here'
+          status=0
+          bash test.sh > test.log 2>&1 || status=$?
+          cat test.log
+          if ! grep -qE '^[1-9][0-9]* passed, [0-9]+ failed$' test.log; then echo "::error::The tests did not finish."; exit 1; fi
+          if [ "$status" != 0 ]; then
+            if grep '^FAILED' test.log | grep -vxF "$allowed"; then echo "::error::A test failed."; exit 1; fi
+            if ! grep -qxF "$allowed" test.log; then echo "::error::test.sh failed without saying which test."; exit 1; fi
+            echo "::warning::T-24 was not checked: this runner has no Secure Enclave. Run bash test.sh T-24 on a Mac with Touch ID."
+          fi
+      # ios and demo build the iPhone app. They run in the job below.
+      - name: Rule checks and the Mac app as it is released
+        run: bash check.sh layers names packages network logs red dashes private library reasons version devices icon mac
+      - name: Mac tests
+        run: bash Mac/test.sh
+  # On its own, so trouble with the iOS platform on the runner never holds up a change to the logic.
+  iphone:
+    name: iPhone and iPad app
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Choose Xcode
+        run: |
+          newest=""
+          for app in /Applications/Xcode_*.app; do
+            name="${app##*/Xcode_}"; name="${name%.app}"
+            case "$name" in ''|*[!0-9.]*) continue ;; esac      # no betas and no release candidates
+            if [ -z "$newest" ] || [ "$(printf '%s\n%s\n' "$newest" "$name" | sort -V | tail -1)" = "$name" ]; then newest="$name"; fi
+          done
+          if [ -z "$newest" ] || [ "${newest%%.*}" -lt 26 ]; then echo "::error::No Xcode 26 or newer on this runner (newest: ${newest:-none})"; exit 1; fi
+          echo "DEVELOPER_DIR=/Applications/Xcode_$newest.app/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="/Applications/Xcode_$newest.app/Contents/Developer" xcodebuild -version
+      # The runner may have this Xcode without its iOS platform. Then it is downloaded once.
+      - name: iOS platform
+        run: xcodebuild -showsdks | grep -q iphonesimulator || xcodebuild -downloadPlatform iOS
+      # The app for iOS 18 as it is released, unsigned, and without any demo code in it.
+      - run: bash check.sh ios demo
+      # The debug app and its tap tests for the simulator. Running them needs a booted simulator and is left to a Mac.
+      - run: bash iOS/sim.sh build

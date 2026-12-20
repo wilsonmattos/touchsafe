@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleName</key><string>TouchSafe</string>
+<key>CFBundleDisplayName</key><string>TouchSafe</string>
+<key>CFBundleExecutable</key><string>TouchSafe</string>
+<key>CFBundleIdentifier</key><string>com.rapidcrush.touchsafe</string>
+<key>CFBundleIconFile</key><string>TouchSafe</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+<key>TouchSafeCommit</key><string>$(TOUCHSAFE_COMMIT)</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSSupportsAutomaticTermination</key><false/>
+<key>NSSupportsSuddenTermination</key><false/>
+<key>ITSAppUsesNonExemptEncryption</key><false/>
+<key>SUFeedURL</key><string>https://github.com/wilsonmattos/touchsafe/releases/latest/download/appcast.xml</string>
+<key>SUPublicEDKey</key><string>ockoWCYutVHHt8DjQgF6KsyjZ58NdnOCYnA2U+A6+jo=</string>
+<key>SUEnableAutomaticChecks</key><true/>
+<key>SUScheduledCheckInterval</key><integer>86400</integer>
+<key>SUAutomaticallyUpdate</key><false/>
+<key>SUEnableSystemProfiling</key><false/>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
+<key>SURequireSignedFeed</key><true/>
+<key>SURequireFeedBundleIdentifier</key><true/>
+<key>SUSignedFeedFailureExpirationInterval</key><integer>0</integer>
+<key>SUAllowsKeyRotationBeforeExtraction</key><false/>
+<key>SUAllowsPackageUpdates</key><false/>
+<key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>TouchSafe Entry</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Owner</string><key>LSItemContentTypes</key><array><string>com.rapidcrush.touchsafe.entry</string></array></dict></array>
+<key>UTExportedTypeDeclarations</key><array><dict><key>UTTypeIdentifier</key><string>com.rapidcrush.touchsafe.entry</string><key>UTTypeDescription</key><string>TouchSafe Entry</string><key>UTTypeConformsTo</key><array><string>public.data</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>touchsafe-entry</string></array></dict></dict></array>
+</dict></plist>

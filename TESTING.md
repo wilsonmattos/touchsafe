@@ -1,0 +1,143 @@
+# Verification guide
+
+How TouchSafe is checked: what runs by itself on a Mac, what GitHub runs for every pull request, and what only a real iPhone, iPad or Mac can show. Everything here uses invented cards. Never use a real card, a real document or your own vault for a test.
+
+## On a Mac, by itself
+
+Each of these scripts finds Xcode in `/Applications/Xcode.app`, or the one that `DEVELOPER_DIR` names. None of them signs anything, asks for Face ID or Touch ID, uses the network, or puts a window on the screen.
+
+### The logic: `bash test.sh`
+
+Compiles everything in `Core/` with the tests in `Tests/` into one program and runs it on the Mac, without a phone or a simulator. More than 300 tests cover the vault file and saving, pictures and their sealing, files and their sealing in pieces, cleaning and cutting pictures, the scan frame and pages made into a PDF, reading cards, licenses, passports, checks, registrations, insurance and membership cards, the PIN and the Social Security number, Share Entry, search and pills, copying, the Trash and Delete for Good, iCloud and how devices combine their changes, conflicts, daily copies, export and import, locking, the face check, and the vault of the first test build.
+
+- Every test name starts with a number, such as `T-65`. `bash test.sh T-65` runs only the tests with that number and fails when there are none.
+- The program runs in a scratch home folder of its own. Settings are kept in memory. No test reaches the real home folder, Keychain, iCloud, clipboard or network, and two tests (`T-16`) check exactly that, down to the bytes of the test program.
+- Some tests end the program in the middle of a save on purpose and start it again, to prove that a crash leaves the last saved vault readable.
+- A test that hangs fails after 15 minutes instead of waiting for good.
+- **`T-24` needs a Mac with a Secure Enclave and an unlocked screen.** It makes a key in the security chip and checks that it needs a person. On a Mac without one, such as a virtual Mac, the first `T-24` test fails with "this Mac has no Secure Enclave, so this cannot be checked here". While the screen is locked, macOS refuses the key and the test says so. Neither is a pass: nothing was checked.
+- Reading pictures uses the Mac's own text recognizer. On a very busy Mac the first reading can take a while.
+
+### The rules: `bash check.sh`
+
+Checks what nobody should have to remember. `bash check.sh <word>...` runs only some of them. It ends with 0 when everything holds, 1 when a rule is broken, and 3 when a check could not finish because a part of the app is missing. Waiting is not passing.
+
+| Word | Checks |
+| --- | --- |
+| `layers` | No file in `Core/` imports a screen framework, no screen reaches the vault, Keychain, iCloud or Face ID except through `AppModel`, and no Mac screen opens a window of its own |
+| `names` | No file names another app's iCloud container, Keychain names or file headers |
+| `packages` | No third-party package but Sparkle 2.11.0, pinned by its checksum in `Design/updates.sh`, used only in `Mac/Updates.swift` inside `#if UPDATER` and built in only by the signed build of `Mac/archive.sh`. Only frameworks that come with the system otherwise |
+| `network` | No way to the network in the app's code, and no exception for it in its settings. The one exception is the update check of a released Mac app: only this project's signed list of updates on GitHub, with Sparkle's system profile off and only signed updates allowed |
+| `logs` | No log call that could carry a value from an item |
+| `red` | No red in the app, and every color of the theme measured |
+| `dashes` | No em dash in any file |
+| `private` | No home folder path or co-author line in any file. In any commit message, whoever wrote it: no home folder path, no line that names what generated the change, and no co-author line that names a tool or a bot. A co-author line may name a person, as GitHub adds to a squash merge or when a reviewer's suggestion is applied. With the maintainer's own word list in `.git/info/private-words`, none of its words in any file, file name or commit message of the maintainer either; without that list this part is skipped and the output says so. A line of that list that is not a valid pattern fails the check |
+| `library` | No way into the photo library, and no picture taken in as a file |
+| `reasons` | Apple's privacy manifest explains every listed system call that the app uses, and nothing more |
+| `version` | One version, set in the project, and one build number from `number.sh` for the iPhone, iPad and Mac apps |
+| `number` | Build numbers: the day and a serial from 01, shared by the apps of one commit, always rising, at most 99 a day |
+| `devices` | iPhone upright, iPad every way round and beside other apps, never the iPhone app on a Mac |
+| `icon` | The usual, dark and tinted app icons, 1024 by 1024 without transparency |
+| `mac` | Builds the Mac app for Apple silicon and Intel as it is released, unsigned, and checks it |
+| `ios` | Builds the iPhone and iPad app as it is released, unsigned, for iOS 18 |
+| `demo` | The release build of the iPhone app holds no demo code and no invented cards |
+
+### The Mac app: `bash Mac/test.sh`
+
+Builds the Mac app with its tests and runs its window off the screen with invented cards: the keys and pills, dropping pictures, the menus, locking when the Mac sleeps, its screen locks or the window goes, the marks on a copy, the update settings and menu line with a stand-in updater, and that every screen opens. No vault, Keychain, iCloud or clipboard of this Mac is touched. `bash Mac/test.sh T-162` runs only one number. `bash Mac/test.sh pictures <folder>` draws every screen, light and dark, into a folder.
+
+### The iPhone and iPad app: `bash iOS/sim.sh`
+
+Runs the app with invented cards in the simulators called **iPhone Air** and **iPad Air 13-inch (M4)**, without their window. The simulator has no Secure Enclave, camera or real iCloud, so a debug build for the simulator uses stand-ins for them. Release builds have none of them, and `check.sh demo` proves it.
+
+- `bash iOS/sim.sh test` taps through the iPhone app with real touches, from `iOS/UITests`: adding, scanning with a drawn camera, reading and confirming, search with pills, copying, sharing, the Trash, conflicts, iCloud screens, export, the cover, the largest text, VoiceOver labels and the size of every target. `bash iOS/sim.sh test pad` does the iPad. Add test names, such as `bash iOS/sim.sh test testSearchPills`, to run only those. Pictures of each step go to `.build/taps`.
+- `bash iOS/sim.sh shot <scenario> <screen> [dark] [big] [pad]` takes one picture into `.build/shots`. The scenarios and screens are listed at the top of `Core/DemoServices.swift`.
+- `bash iOS/sim.sh traces` looks at the first bytes of every file the app has written in the simulator and fails if one is a picture.
+- `bash iOS/sim.sh stop` stops the simulators that `sim.sh` started, and no others.
+
+A picture proves nothing until somebody has looked at it.
+
+### Several devices at random: `bash random.sh`
+
+Plays random histories of several devices that add, change, delete and put back items and pictures, go offline, crash in the middle of a save, receive files late and in any order, and restore older vaults. After each run it checks that every device ends with the same items and that no picture was lost that nobody deleted for good while its 30 days were not over.
+
+- `bash random.sh 100000` plays that many runs on all cores and prints each failing seed. `bash random.sh --seed 4711` replays one, step by step, made as short as it still fails.
+- `bash random.sh --wrong` puts each wrong rule from `Tests/wrong-rules.txt` into a copy of `Core/` and fails if the random runs do not catch it. That shows the runs can find real mistakes.
+
+## What GitHub runs
+
+Every pull request and every change to `main` runs [`.github/workflows/test.yml`](.github/workflows/test.yml) on a GitHub-hosted Mac, with no secrets and no signing:
+
+- **Build and test:** `test.sh`, every word of `check.sh` except `ios` and `demo`, and `Mac/test.sh`. A hosted Mac is a virtual Mac without a Secure Enclave, so the one `T-24` test that needs the chip cannot be checked there. The workflow lets exactly that test fail with exactly that message, and fails on anything else. Run `bash test.sh T-24` on a Mac with Touch ID to check it.
+- **iPhone and iPad app:** `check.sh ios demo`, and `iOS/sim.sh build`, which builds the app and its tap tests for the simulator without running them. It is a job of its own, so trouble with the iOS platform on the runner never holds up a change to the logic.
+
+## What only real devices can show
+
+No simulator or virtual Mac has these. Check them on a signed build before a release, with invented cards only.
+
+**Locking**
+
+1. Open the app on an iPhone. Face ID is asked before anything is visible. Cancel: nothing opens, and **Unlock** is there. Open the app switcher: it shows the cover, not a card.
+2. Leave the app and come back: it asks again. Leave it in front for three minutes without a touch: it locks.
+3. Start a screen recording, then AirPlay mirroring, with a card open. The app covers itself and says why. Stop: it is back where it was.
+4. Add another face, or another finger on an iPad or Mac. TouchSafe asks for the Recovery Key and does not open with a wrong one. The Access PIN opens it as well. With iCloud off it waits one hour. Remove the extra face afterward.
+5. On a Mac with Touch ID, open the vault and put the Mac to sleep, lock the screen and start the screen saver, each once. Each time the vault is closed, and opening it asks for Touch ID. Bring another app to the front: TouchSafe only covers itself.
+
+**Adding**
+
+6. Print an invented card, front and back, and scan it. TouchSafe asks for each side by name, takes the pictures by itself, cuts them at the edge of the card and fills in the fields. A hand that is not steady still gets both sides sharp without touching a small target. It takes less than a minute.
+7. Print an invented passport page with very small print. At full zoom the small print can be read.
+8. After scanning, viewing, sharing and locking, download the app's container in Xcode's **Devices and Simulators** window and search it for JPEG, HEIC and PNG data. There is none.
+
+**Copying and sharing**
+
+9. Copy a number, and the Recovery Key from Settings, on the iPhone and paste it on a nearby Mac within 20 seconds, then the other way round. After 30 seconds nothing is left to paste on the device that copied. **Show Recovery Key**, its **Copy** and **Export** each ask Face ID or Touch ID first, every time; cancel once and nothing is shown, copied or exported.
+10. Share a picture to Messages and to Mail. In the share sheet choose **Copy** and paste on the Mac, then try again after 30 seconds.
+11. Look for TouchSafe in Apple's Passwords app on the iPhone and the Mac. The Recovery Key is not readable there. Its Keychain item is called TouchSafe recovery key.
+
+**Several devices**
+
+12. Turn on iCloud on the iPhone, then connect the Mac. Add a card with pictures on the iPhone and open TouchSafe on the Mac: the card and its pictures are there. Delete it on one device and put it back on the other.
+13. Change the same card on two devices while one of them is offline. Both versions are kept, and choosing on one device ends the question on the other.
+14. On the Mac, take a picture with a nearby iPhone from the File menu.
+
+**Speed**
+
+15. With 200 cards that have large pictures, the list is on the screen within a second after Face ID and scrolls smoothly. A picture fills the screen within half a second of a touch.
+
+**The Access PIN**
+
+The logic tests (`T-182` to `T-189`) use a chip in memory in place of the Secure Enclave, so these only a real device can show:
+
+16. Set an invented Access PIN in Settings on the iPhone, the iPad and the Mac. Face ID or Touch ID is asked once more, and no system sheet or dialog asks for the PIN. Cancel Face ID on the door, choose **Use Access PIN** and open with it.
+17. Type a wrong PIN 5 times: TouchSafe waits 1 minute and the field is gone until then. Restart the device during a wait: the wait begins again. Delete and reinstall the app: the wrong tries are still counted.
+18. Cover the camera or use a finger that is not set up until Face ID or Touch ID locks itself. The Access PIN still opens.
+19. On a Mac with its lid closed and no Touch ID keyboard, the Access PIN opens.
+20. Add another face (step 4): the door asks for the Recovery Key and offers **Use Access PIN** beside it. The right PIN opens, and the new face opens by itself from then on. Remove the extra face afterward.
+21. Turn the PIN off in Settings, then remove the device passcode and set it again: a PIN set before that no longer opens anything.
+
+**The PIN and the Social Security number**
+
+22. Open an invented card with a PIN while TouchSafe is open. Touching the PIN asks Face ID or Touch ID every time, shows it for ten seconds with the ring, then covers it. It cannot be copied. The picture of an invented Social Security card stays blurred until Face ID or Touch ID, and **Copy** of its number asks first, and then arrives on a nearby Mac like a copied number, gone after 30 seconds.
+
+**Scanning pages and files**
+
+23. Print an invented page on US letter and one on A4. **Scan Pages** frames each upright, **Turn Frame** turns the frame for a page that lies, and three pages with **Add Page** and **Done** become one PDF file of the item. It opens in Apple's viewer with three pages in the right order and the right way up.
+24. Open a file of an item in Apple's viewer, then share it to Mail. After closing each, and after a lock, download the app's container in Xcode and look in its temporary folder: no copy is left.
+
+**Share Entry**
+
+25. On the iPhone, share an invented card with a PIN, a picture and a file by AirDrop to an iPad that has TouchSafe. The iPad opens the file in TouchSafe and scans the code on the iPhone's screen. The entry is added with its picture and its file, without the PIN. Open the same file again: it is refused. Do the same from the Mac to the iPhone, reading the code with **Use iPhone Camera**.
+26. Share an invented Social Security card: its number, its picture and its file stay behind unless ticked, and with one ticked, **Share** asks Face ID or Touch ID before the share sheet opens.
+
+**Updates of the Mac app**
+
+Only a released copy has the updater, so these need two signed and notarized releases of the Mac app, each with its `appcast.xml` attached, the older one installed in Applications. `Mac/test.sh` (`T-470` to `T-473`) checks the settings, the rule between the two switches, the menu line and the badge with a stand-in updater, and `Mac/archive.sh` checks that every program in a signed copy is signed as Apple requires and that the appcast and the disk image match the key in the app. What only a real update shows:
+
+27. Open the older version. Within a minute the TouchSafe icon in the Dock has a badge, and the TouchSafe menu says **Update to** and the new version. No window opens, and nothing takes the focus.
+28. Open an item and start editing it, then choose that line. The update window comes only after the form is closed. Its link opens the release page.
+29. Copy a number and choose **Install and Relaunch** right away: TouchSafe closes only after the copied number was cleared. It opens again locked, the TouchSafe menu shows the new version in **About TouchSafe**, and the items are there after one Touch ID prompt. iCloud says it is on, and the Access PIN still opens.
+30. Choose **Check for Updates…**. It says that you have the newest version.
+31. Turn off **Check for updates automatically**. **Install updates automatically** goes off with it and cannot be turned on. Quit and open TouchSafe: it does not look. **Check for Updates…** still does.
+32. With both switches on and an older version installed, leave the Mac alone. After two minutes the new version is running, locked.
+
+If a check fails, keep the error text, the device, its system version and the version of TouchSafe from Settings. Never share a screenshot that shows a real card or document.

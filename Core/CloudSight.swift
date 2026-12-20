@@ -1,0 +1,119 @@
+import Foundation
+
+// How this device sees the app's own folder in iCloud. Tests put a folder of their own here and pretend to be a slow iCloud.
+struct CloudSight: Sendable {
+    // `unknown`: the file is here and iCloud says nothing of it. Read as here by every caller, except the note of a Recovery Key,
+    // which is never sure of itself on it, see CloudBox.note(after:).
+    enum Copy: Sendable { case missing, older, newest, unknown }
+    var account: @Sendable () -> Data?              // which Apple Account. nil: nobody is signed in, or iCloud Drive is off
+    var folder: @Sendable () -> URL?                // may take a moment the first time
+    // Keeps reporting every name iCloud knows of, from the top of the folder, and whether its first list is complete.
+    // The result stops it.
+    var watch: @Sendable (DispatchQueue,@escaping @Sendable (Set<String>,Bool) -> Void) -> @Sendable () -> Void
+    var copy: @Sendable (URL) -> Copy = CloudSight.here
+    var fetch: @Sendable (URL) -> Void = { try? FileManager.default.startDownloadingUbiquitousItem(at:$0) }
+    // Why a file does not leave this device. nil: it left, or is leaving.
+    var stuck: @Sendable (URL) -> String? = CloudSight.leaving
+    // Whether it has reached iCloud. nil: iCloud does not say.
+    var left: @Sendable (URL) -> Bool? = CloudSight.arrived
+    var writes: @Sendable (URL) -> Bool = { _ in true }    // false: tests end the app before this write
+
+    static let here: @Sendable (URL) -> Copy = { url in
+        guard FileManager.default.fileExists(atPath:url.path) else { return .missing }
+        var fresh = url
+        fresh.removeAllCachedResourceValues()
+        switch try? fresh.resourceValues(forKeys:[.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus {
+        case .some(.notDownloaded): return .missing
+        case .some(.downloaded): return .older
+        case .some(.current): return .newest
+        default: return .unknown
+        }
+    }
+    static let leaving: @Sendable (URL) -> String? = { url in
+        var fresh = url
+        fresh.removeAllCachedResourceValues()
+        guard let error = try? fresh.resourceValues(forKeys:[.ubiquitousItemUploadingErrorKey]).ubiquitousItemUploadingError else { return nil }
+        return error.code == NSUbiquitousFileNotUploadedDueToQuotaError ? CloudWords.full : error.localizedDescription
+    }
+    static let arrived: @Sendable (URL) -> Bool? = { url in
+        var fresh = url
+        fresh.removeAllCachedResourceValues()
+        return try? fresh.resourceValues(forKeys:[.ubiquitousItemIsUploadedKey]).ubiquitousItemIsUploaded
+    }
+    #if !TESTING
+    static let live = CloudSight(account:{
+        guard let token = FileManager.default.ubiquityIdentityToken else { return nil }
+        return (token as? Data) ?? (try? NSKeyedArchiver.archivedData(withRootObject:token,requiringSecureCoding:false))
+    },folder:{
+        FileManager.default.url(forUbiquityContainerIdentifier:"iCloud.com.rapidcrush.touchsafe")?.appendingPathComponent("Documents",isDirectory:true)
+    },watch:{ queue,report in
+        let query = CloudQuery(queue,report)
+        return { query.stop() }
+    })
+    #endif
+}
+
+enum CloudWords {
+    static var off: String { Device.now == .mac ? "iCloud Drive is off. Turn it on in System Settings, under your name, iCloud." : "iCloud Drive is off. Turn it on in Settings, under your name, iCloud, iCloud Drive." }
+    static let late = "The Recovery Key has not arrived from iCloud Keychain yet."
+    static let wrong = "That Recovery Key does not open your TouchSafe files. Nothing was changed."
+    static let downloading = "iCloud is still downloading your TouchSafe files. Try again in a minute."
+    static var slow: String { "iCloud has not answered yet. Check that this \(Device.name) is online, then try again." }
+    static let nothing = "There is nothing in iCloud to connect to yet."
+    static var full: String { "Your iCloud storage is full. Your newest changes are only on this \(Device.name)." }
+    // Two devices that each made a Recovery Key. The older one stays, see CloudFile.isOlder.
+    static let older = "Another device uses a different Recovery Key. Connect, and your items come together. Nothing is lost."
+    static let split = "Another device made a Recovery Key of its own. Open TouchSafe there and connect. Then your items come together."
+    static let stranger = "A file of another device does not open with your Recovery Key, or it is damaged. Nothing is erased until that is solved."
+    static let newer = "Another device uses a newer version of TouchSafe. Update the app on this \(Device.name)."
+    static let waits = "iCloud is still downloading this device's own file. Your changes are saved here and are sent after that."
+    static let gathering = "iCloud is still bringing the files of your other devices. Your changes are saved here and are sent after that."
+    // Start Over, see CloudBox.startOver
+    static let notAside = "Some TouchSafe files in iCloud could not be set aside. Nothing was erased. Try again."
+    static var behind: String { "TouchSafe in iCloud was started over on another device, with a new Recovery Key. Nothing was erased. Type the new Recovery Key to connect. Until then your changes stay on this \(Device.name)." }
+    static let stillOld = "A device still uses the Recovery Key that was set aside. Open TouchSafe there and type the new Recovery Key."
+    // Delete the iCloud Copy, see CloudRound.eraseCloud
+    static let stillUsed = "Another device still uses iCloud. Turn iCloud off there first, or remove it in Settings, under Devices. Nothing was erased."
+    static let notHereYet = "Some pictures and files of your items have not arrived on this device yet. Nothing was erased."
+    static let anotherAccount = "This iCloud belongs to another Apple Account. Nothing was erased."
+    static var unreachable: String { "iCloud could not be reached. Nothing in iCloud was erased yet, and iCloud is off on this \(Device.name). Try Delete the Rest when this \(Device.name) is online." }
+}
+
+#if !TESTING
+// iCloud's own list of files, which also names those that are not here yet.
+private final class CloudQuery: @unchecked Sendable {
+    private let query = NSMetadataQuery(), line = OperationQueue()
+    private var listeners: [NSObjectProtocol] = []
+    private var done = false
+    init(_ queue: DispatchQueue,_ report: @escaping @Sendable (Set<String>,Bool) -> Void) {
+        line.underlyingQueue = queue
+        line.maxConcurrentOperationCount = 1
+        query.operationQueue = line
+        query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
+        query.predicate = NSPredicate(format:"%K LIKE '*'",NSMetadataItemFSNameKey)
+        for name in [Notification.Name.NSMetadataQueryDidFinishGathering,.NSMetadataQueryDidUpdate,.NSMetadataQueryGatheringProgress] {
+            listeners.append(NotificationCenter.default.addObserver(forName:name,object:query,queue:nil) { [weak self] note in
+                guard let self = self else { return }
+                if note.name == .NSMetadataQueryDidFinishGathering { self.done = true }
+                report(self.names(),self.done)
+            })
+        }
+        line.addOperation { [self] in query.start() }
+    }
+    private func names() -> Set<String> {
+        var found: Set<String> = []
+        query.enumerateResults { item,_,_ in
+            guard let url = (item as? NSMetadataItem)?.value(forAttribute:NSMetadataItemURLKey) as? URL else { return }
+            let parts = url.pathComponents
+            guard let top = parts.lastIndex(of:"Documents"), top+1 < parts.count else { return }
+            found.insert(CloudName.plain(parts[(top+1)...].joined(separator:"/")))
+        }
+        return found
+    }
+    func stop() {
+        listeners.forEach(NotificationCenter.default.removeObserver)
+        listeners = []
+        line.addOperation { [self] in query.stop() }
+    }
+}
+#endif

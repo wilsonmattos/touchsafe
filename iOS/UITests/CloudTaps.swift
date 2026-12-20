@@ -1,0 +1,128 @@
+import XCTest
+
+// iCloud with real touches, against a made-up one: see DemoCloud.swift.
+extension Hands {
+    // What is in iCloud, and the screen to look at
+    static let cloudScreens = [("off","cloud"),("new","cloud"),("ready","cloud"),("typed","cloud"),("other","cloud"),("older","cloud"),("on","settings"),("unsaved","password"),("on","devices"),("on","copies"),("on","off"),("on","erase"),("alone","erase"),("gone","settings"),("offline","list"),("on","item"),("newFace","list")]
+    func sky(_ sky: String,_ screen: String = "list",_ more: [String] = []) { open("full",screen,["-icloud",sky,"-cloudOffered","YES"]+more) }
+    func walkCloud(_ more: [String] = []) { for (state,screen) in Self.cloudScreens { sky(state,screen,more); walk("cloud-\(state)-\(screen)") } }
+    func line(_ start: String) -> XCUIElement { app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",start)).firstMatch }
+    func type(_ password: String) { let box = app.textFields["Recovery Key"]; wait(box,"the field for the password"); box.tap(); box.typeText(password) }
+    static let password = "demqa bcdef ghjkl mnpqr stuvw xyz23"
+}
+
+extension Taps {
+    // T-91, T-93 and T-39: offered once, without a question about other devices, its password, and Not saved yet until it is.
+    // T-461 and T-463: the new key is shown at once; opened again from Settings it is covered until Show Recovery Key,
+    // which asks Face ID first (the made-up device says yes). Copy asks as well.
+    func testCloudFirst() {
+        open("full","list",["-icloud","new","-cloudOffered","NO"]); wait(app.staticTexts["Your items on all your devices"],"the offer"); sleep(1); keep("1offer"); measure("offer")
+        XCTAssertFalse(app.buttons["Yes"].exists || app.buttons["No"].exists,"it asks about other devices")
+        press("Turn On"); wait(app.staticTexts["Your Recovery Key"],"the password"); wait(app.buttons["Copy"],"Copy"); sleep(1); keep("2password"); press("Copy"); press("Later")
+        wait(app.buttons["Settings"],"the list"); press("Settings"); let saved = line("Recovery Key"); reach(saved); XCTAssertEqual(saved.label,"Recovery Key, Not saved yet"); keep("3settings")
+        saved.tap(); wait(app.buttons["Saved"],"the page again"); let show = app.buttons["Show Recovery Key"]; wait(show,"the key covered")
+        XCTAssertFalse(app.buttons["Copy"].exists,"the key is shown without Face ID"); sleep(1); keep("4covered")
+        show.tap(); wait(app.buttons["Copy"],"the key after Face ID"); XCTAssertFalse(show.exists,"Show stays after Face ID"); sleep(1); keep("5shown")
+        press("Saved"); wait(line("Recovery Key, Kept"),"saved"); sleep(1); keep("6saved")
+    }
+    // T-466 to T-469 with Face ID's sheet as on a real iPhone, which sends the app to inactive while it asks: Show keeps the
+    // key in view after the yes, and Copy puts it on the clipboard and leaves it shown, also a key made a moment ago. A touch
+    // on the key covers it again.
+    // Both orders that a device may use: in front again before the answer, and the answer first.
+    func testCloudKeyFaceSheet() {
+        let copied = app.staticTexts.matching(NSPredicate(format:"label == %@","Copied. Gone from the clipboard in 30 seconds.")).firstMatch
+        func copies(_ what: String) {
+            UIPasteboard.general.items = []; let before = UIPasteboard.general.changeCount
+            press("Copy"); wait(copied,"the words after Copy (\(what))",5)
+            XCTAssert(UIPasteboard.general.changeCount != before && UIPasteboard.general.hasStrings && UIPasteboard.general.types.contains("org.nspasteboard.ConcealedType"),"not on the clipboard (\(what)): \(UIPasteboard.general.types)")
+            sleep(2); XCTAssert(app.buttons["Recovery Key"].exists && app.buttons["Copy"].exists && !app.buttons["Show Recovery Key"].exists,"Copy hid the key (\(what))")
+        }
+        for order in ["first","late"] {
+            sky("unsaved","password",["-faceSheet",order]); let show = app.buttons["Show Recovery Key"]; wait(show,"the key covered (\(order))")
+            show.tap(); wait(app.buttons["Copy"],"the key after Face ID (\(order))",5); sleep(2)
+            XCTAssert(app.buttons["Recovery Key"].exists && !show.exists,"the key went away after Face ID (\(order))"); keep("1shown-\(order)")
+            copies("shown, \(order)"); keep("2copied-\(order)")
+            app.buttons["Recovery Key"].tap(); wait(show,"covered again after a touch (\(order))",3); XCTAssertFalse(app.buttons["Copy"].exists,"Copy stays without the key")
+        }
+        open("full","list",["-icloud","new","-cloudOffered","NO","-faceSheet","first"]); wait(app.staticTexts["Your items on all your devices"],"the offer")
+        press("Turn On"); wait(app.buttons["Copy"],"the new key"); copies("a new key"); keep("3new-copied")
+    }
+    // T-92 and T-40: a wrong password can be repeated, and the right one connects.
+    func testCloudTyped() {
+        sky("typed","cloud"); wait(app.staticTexts["One more step"],"the question"); type("wrong"); keep("1typed"); press("Connect"); let problem = app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS 'not the Recovery Key'")).firstMatch; wait(problem,"what went wrong"); sleep(1); keep("2wrong")
+        let box = app.textFields["Recovery Key"]; box.tap(); box.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:8)+Self.password); press("Connect"); wait(app.buttons["Add"],"the list"); XCTAssert(app.staticTexts["One more step"].waitForNonExistence(timeout:5)); sleep(1); keep("3connected")
+    }
+    // T-109 and T-105: each asks once, and the strong button is the safe one.
+    func testCloudDevicesAndOff() {
+        sky("on","settings"); let devices = line("Devices"); wait(devices,"Settings"); reach(devices); devices.tap(); wait(app.buttons["Remove iPad"],"the devices"); sleep(1); keep("1devices"); press("Remove iPad")
+        question("Remove iPad?",["2 days ago","still use it","gone for good"],"2remove"); press("Keep It"); XCTAssert(app.buttons["Remove iPad"].waitForExistence(timeout:3)); press("Remove iPad"); wait(app.staticTexts["Remove iPad?"],"the question again",3); press("Remove")
+        XCTAssert(app.buttons["Remove iPad"].waitForNonExistence(timeout:5)); XCTAssert(app.buttons["Remove Mac"].exists); press("Done"); let off = line("Turn Off iCloud"); reach(off); off.tap()
+        XCTAssert(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'Turn iCloud off'")).firstMatch.waitForExistence(timeout:3)); sleep(1); keep("3off"); press("Leave It On"); off.tap(); sleep(1); press("Keep the iCloud Copy"); wait(app.buttons["Use iCloud"],"the way back on"); sleep(1); keep("4is-off")
+    }
+    // T-154: an item comes back from a daily copy and is open in the list.
+    func testCloudCopies() {
+        sky("on","settings"); let copies = line("Daily Copies"); wait(copies,"Settings"); reach(copies); copies.tap(); wait(app.staticTexts["Daily Copies"],"the copies"); sleep(1); keep("1copies")
+        app.scrollViews.buttons.matching(NSPredicate(format:"label MATCHES '.* [0-9]{4}'")).firstMatch.tap(); let lost = line("Lakeside Library"); wait(lost,"what is gone"); sleep(1); keep("2items"); lost.tap()
+        wait(app.buttons["Copy Number"],"its page"); wait(app.staticTexts["Lakeside Library"],"its name"); sleep(1); keep("3back")
+    }
+    // T-95 and T-97: where a picture is that is not here, and a change that did not get out.
+    func testCloudWords() {
+        sky("on","item"); let back = app.buttons["Back picture"]; wait(back,"the page"); reach(back); XCTAssertEqual(back.value as? String,"Not on this iPhone yet"); keep("1not-yet"); back.tap(); wait(text("Not on this iPhone yet"),"the same in the viewer"); keep("2viewer")
+        sky("offline"); let note = line("Not sent to iCloud yet"); wait(note,"the note"); reach(note); sleep(1); keep("3offline")
+    }
+    // T-35: after another face was enrolled, the password opens it, typed on the lock screen.
+    func testCloudNewFace() {
+        sky("newFace"); wait(app.textFields["Recovery Key"],"the door"); sleep(1); keep("1door"); measure("door"); hides("the door",["Harbor","Northwind"]); type("wrong"); sleep(1); keep("2keyboard"); press("Open"); wait(app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS 'not the Recovery Key'")).firstMatch,"what went wrong")
+        leaveAndReturn(); type(Self.password); press("Open"); wait(row("Harbor Bank"),"the list"); sleep(1); keep("3open")
+    }
+    // The same door in the largest letters: everything in full size, reached by scrolling, also above the keyboard.
+    func testCloudNewFaceLarge() {
+        sky("newFace","list",big+["-look","dark"]); let box = app.textFields["Recovery Key"]; wait(box,"the door"); reach(box); sleep(1); keep("1door"); type(Self.password); sleep(1); keep("2keyboard"); app.typeText("\n"); wait(app.buttons["Settings"],"the list"); sleep(1); keep("3open")
+        sky("typed","cloud",big+["-look","dark"]); wait(app.staticTexts["One more step"],"the question"); reach(box,4); sleep(1); keep("4field")
+    }
+    // T-400 and T-410: without the Recovery Key a quiet third choice asks first, Cancel changes nothing, and Start Over shows
+    // the new Recovery Key. A device that was connected and left behind is asked for the new one and never offered this.
+    func testCloudStartOver() {
+        sky("typed","cloud",["-look","dark"]); wait(app.staticTexts["One more step"],"the question"); let link = app.buttons["Start Over in iCloud"]; reach(link,4); sleep(1); keep("1third-choice"); measure("the third choice")
+        XCTAssert(app.buttons["Connect"].exists,"the main button is not Connect anymore")
+        link.tap(); question("Start over in iCloud?",["set aside, not erased","old Recovery Key","new Recovery Key"],"2warning"); press("Cancel")
+        XCTAssert(app.staticTexts["One more step"].waitForExistence(timeout:3),"Cancel left the page"); reach(link,4); link.tap(); wait(app.staticTexts["Start over in iCloud?"],"the warning again",3); press("Start Over")
+        wait(app.staticTexts["Your Recovery Key"],"the new Recovery Key"); wait(app.buttons["Copy"],"Copy"); sleep(1); keep("3new-key")
+        sky("behind","cloud",["-look","dark"]); wait(app.staticTexts["TouchSafe was started over"],"the device that was left behind"); XCTAssertFalse(app.buttons["Start Over in iCloud"].exists,"a connected device offers to start over"); sleep(1); keep("4behind"); measure("left behind")
+    }
+    // T-420 and T-430: the Recovery Key page has a quiet Change Recovery Key, which asks first, and Cancel changes nothing.
+    // Change Key shows the new key, Not saved yet. T-461: before that the saved key is covered until Show Recovery Key.
+    func testCloudChangeKey() {
+        sky("on","password",["-look","dark"]); let change = app.buttons["Change Recovery Key"]; wait(change,"the quiet choice")
+        let show = app.buttons["Show Recovery Key"]; wait(show,"the key covered"); XCTAssertFalse(app.buttons["Copy"].exists,"the key is shown without Face ID")
+        show.tap(); wait(app.buttons["Copy"],"the key after Face ID"); reach(change,4); sleep(1); keep("1choice"); measure("the page")
+        XCTAssert(app.buttons["Done"].exists,"the main button is not Done anymore")
+        change.tap(); question("Change the Recovery Key?",["stops working at once","off for a long time","save it before you close"],"2warning"); press("Cancel")
+        XCTAssert(app.buttons["Done"].waitForExistence(timeout:3),"Cancel changed something"); reach(change,4); change.tap(); wait(app.staticTexts["Change the Recovery Key?"],"the warning again",3); press("Change Key")
+        wait(app.buttons["Saved"],"Not saved yet"); wait(app.buttons["Copy"],"the new key"); sleep(1); keep("3new-key")
+    }
+    // T-445 T-442: turning iCloud off offers Keep and Delete; Delete lists the devices that still use iCloud and stays
+    // unavailable until none does, Remove asks as always, and Delete erases and says how much.
+    func testCloudDelete() {
+        sky("on","settings",["-look","dark"]); let off = line("Turn Off iCloud"); wait(off,"Settings"); reach(off); off.tap()
+        question("Turn iCloud off on this iPhone?",["Keep the iCloud copy","delete it"],"1choices")
+        for each in ["Keep the iCloud Copy","Delete the iCloud Copy","Leave It On"] { XCTAssert(app.buttons[each].exists,"no \(each)") }
+        press("Delete the iCloud Copy"); wait(app.staticTexts["Delete the iCloud copy?"],"the warning"); wait(app.buttons["Remove iPad"],"the devices that still use iCloud"); sleep(1); keep("2still-used"); measure("still used")
+        XCTAssertFalse(app.buttons["Delete"].isEnabled,"Delete while another device uses iCloud")
+        let remove = app.buttons["Remove iPad"]; reach(remove); remove.tap(); question("Remove iPad?",["still use it"],"3remove"); press("Remove"); XCTAssert(remove.waitForNonExistence(timeout:5))
+        let mac = app.buttons["Remove Mac"]; reach(mac); mac.tap(); wait(app.staticTexts["Remove Mac?"],"the question",3); press("Remove"); XCTAssert(mac.waitForNonExistence(timeout:5))
+        let delete = app.buttons["Delete"]; wait(app.staticTexts["No other device uses iCloud now."],"the way is free"); sleep(1); keep("4warning"); measure("the warning")
+        XCTAssert(delete.isEnabled,"Delete stays unavailable"); press("Delete"); wait(app.staticTexts["The iCloud copy is deleted"],"what was erased"); sleep(1); keep("5erased")
+        press("Done"); wait(app.buttons["Use iCloud"],"iCloud is off"); sleep(1); keep("6off")
+    }
+    func testCloudScreens() { walkCloud() }
+    func testCloudScreensLarge() { walkCloud(big+["-look","dark"]) }
+}
+
+extension Pad {
+    func testPadCloud() {
+        walkCloud()
+        sky("newFace"); type(Self.password); press("Open"); wait(row("Harbor Bank"),"the list")
+        sky("on","settings"); let devices = line("Devices"); wait(devices,"Settings"); reach(devices,above:app.buttons["Done"]); devices.tap(); wait(app.buttons["Remove Mac"],"the devices"); press("Remove Mac"); wait(app.staticTexts["Remove Mac?"],"the question"); sleep(1); keep("question"); press("Keep It")
+    }
+}

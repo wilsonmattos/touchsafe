@@ -1,0 +1,246 @@
+Plausible mistakes. `bash random.sh --wrong` puts each into a copy of Core, and the random runs have to notice it.
+
+# after 30 days the photo goes on the list of what was deleted for good, an order for devices nobody knew
+file Core/Combining.swift
+<        let held = next.held.subtracting(next.good)
+>        next.good.formUnion(old.held.subtracting(next.held))
+>        let held = next.held.subtracting(next.good)
+# an edit settles an open question
+file Core/Edits.swift
+<        self = (others+[pen.change(value,leaving:others.map(\.mark))]).ordered
+>        self = (others+[pen.change(value)]).ordered
+# Delete for Good wins over a Put Back it did not know
+file Core/Edits.swift
+<            guard version.place == .list, let wanted = version.wanted, !ended.contains(where:{ $0.decided(wanted) }) else { return nil }
+>            guard version.place == .list, let wanted = version.wanted, ended.isEmpty else { return nil }
+# a restored older vault goes on with its old name and counter
+file Core/Duties.swift
+<        if let remembered {
+<            // A name
+>        if count >= 0 { return false }
+>        if let remembered {
+>            // A name
+# a photo that was never sent waits until every device file can be read
+file Core/Duties.swift
+<        return have.intersection(own.unsent).union(again)
+>        return sight.readAll ? have.intersection(own.unsent).union(again) : []
+# once sent, a photo counts as being in iCloud for good, whatever an old list led somebody to erase
+file Core/Duties.swift
+<        let again = sight.readAll && sight.news.allSatisfy(knows) ? wanted.subtracting(sight.photos) : []
+>        let again: Set<UUID> = []
+# erasing in iCloud after 30 days although a device file cannot be read
+file Core/Duties.swift
+<        sight.readAll && Set(seen.keys).subtracting(away).subtracting(mine).allSatisfy { sight.news($0) != nil } && sight.news.allSatisfy(yes)
+>        sight.complete && sight.news.allSatisfy(yes)
+# a device that the vault knows of and that has no file in iCloud counts as a yes
+file Core/Duties.swift
+<        sight.readAll && Set(seen.keys).subtracting(away).subtracting(mine).allSatisfy { sight.news($0) != nil } && sight.news.allSatisfy(yes)
+>        sight.readAll && sight.news.allSatisfy(yes)
+# the last picture goes when every other device has it itself, although the days are not over there
+file Core/Duties.swift
+<return everybody(sight) { $0.isOver(photo,marks) } }
+>return everybody(sight) { marks.allSatisfy($0.body.seen.covers) && $0.body.photo(photo) != nil && !$0.body.strangeIDs.contains(photo) && !$0.missing.contains(photo) } }
+# the last picture goes on the word of a device that has not heard of the deletion
+file Core/Duties.swift
+<        return marks.allSatisfy(body.seen.covers) && !body.strangeIDs.contains(photo)
+>        return !body.strangeIDs.contains(photo)
+# the last picture goes because iCloud lists the photo
+file Core/Duties.swift
+<return everybody(sight) { $0.isOver(photo,marks) } }
+>return sight.photos.contains(photo) || everybody(sight) { $0.isOver(photo,marks) } }
+# another Apple Account: photos are sent before the person decided
+file Core/Duties.swift
+<        guard belongs(to:sight.account) else { return [] }
+<        let have = held
+>        let have = held
+# another Apple Account: the file of this device is written before the person decided
+file Core/Duties.swift
+<        guard belongs(to:sight.account), !needsNewName(sight,remembered) else { return false }
+>        guard !needsNewName(sight,remembered) else { return false }
+# another Apple Account: what is there is read before the person decided
+file Core/Duties.swift
+<belongs(to:sight.account) ? combined(with:sight.news.map(\.body),now:now) : self }
+>combined(with:sight.news.map(\.body),now:now) }
+# another Apple Account: photo files here are erased before the person decided
+file Core/Duties.swift
+<        guard !own.unclean, sight.map({ belongs(to:$0.account) }) ?? true else { return [] }
+>        guard !own.unclean else { return [] }
+# another Apple Account: photos there are erased before the person decided
+file Core/Duties.swift
+<        guard belongs(to:sight.account) else { return [] }
+<        // Deleted for good, and said so
+>        // Deleted for good, and said so
+# the 30 days count from the date of the deletion everywhere
+file Core/Combining.swift
+<start = had ? max(date,now) : date }
+>start = date }
+# a deletion always wins over a change it did not know
+file Core/VaultBody.swift
+<        return !known(to:place) ? .list : known(to:place.filter { $0.place == .gone }) ? .gone : .trash
+>        return place.contains { $0.place == .gone } ? .gone : .trash
+# the newest version of a text wins
+file Core/Combining.swift
+<    let standing = all.standing
+>    let standing = [all.standing.newest!]
+# a photo that the other device does not have is dropped
+file Core/Combining.swift
+<        for photo in other.photos { all[photo.id] = all[photo.id].map { $0.joined(photo) } ?? photo }
+>        for photo in photos where !other.photos.contains(where:{ $0.id == photo.id }) { all[photo.id] = nil }
+>        for photo in other.photos { all[photo.id] = all[photo.id].map { $0.joined(photo) } ?? photo }
+# a form drops photos that arrived while it was open
+file Core/Edits.swift
+<            guard let was = shown.sides[record.photos[p].id] else { continue }
+>            let was = shown.sides[record.photos[p].id] ?? record.photos[p].shown.side
+# a form replaces a text that arrived while it was open
+file Core/Edits.swift
+<        func before(_ version: Change) -> Bool { shown.same.contains(version.mark) }
+>        func before(_ version: Change) -> Bool { true }
+# a choice about photos says nothing for later
+file Core/Edits.swift
+<            if offered.count > 1 { record.answered = Record.largest(record.answered+[offered]) }
+>            if offered.count > 99 { record.answered = [] }
+# photos that were added apart raise no question
+file Core/Combining.swift
+<                guard a.added.apart(b.added) || !both.isEmpty else { continue }
+>                guard a.added.apart(b.added) && a.id == b.id || !both.isEmpty else { continue }
+# emptying the Trash leaves no mark of the deletion
+file Core/Combining.swift
+<        let held = next.held.subtracting(next.good)
+>        next.items.removeAll { $0.words.isEmpty && $0.standing == .trash }
+>        let held = next.held.subtracting(next.good)
+# the copies keep what was deleted for good
+file Core/Duties.swift
+<            if record(old.id)?.standing == .gone { return nil }
+>            if false { return nil }
+# a device writes over its own file although that knows more, and takes no new name for it
+file Core/Duties.swift
+<        return sight.news.contains { ($0.body.seen[device] ?? 0) > count || $0.body.away.contains(device) }
+>        return false
+# the file of an earlier name is removed before the new one knows everything in it
+file Core/Duties.swift
+<sight.news(name).map { mine.body.knows($0) } ?? false }
+>mine.body.device != name }
+# photos are erased here because the vault does not name them
+file Core/Duties.swift
+<        return good.union(over).subtracting(awaiting).intersection(here)
+>        return here.subtracting(held)
+# the copies are looked at only when a note says that they may not be clean
+file Core/Duties.swift
+<        return copies.filter {
+>        if !own.unclean { return [:] }
+>        return copies.filter {
+# cleaning a copy takes out what is in the Trash too
+file Core/Duties.swift
+<            if record(old.id)?.standing == .gone { return nil }
+>            if record(old.id)?.standing != .list { return nil }
+# vault.previous is replaced only when a note asks for it
+file Core/Duties.swift
+<        guard let previous else { return !good.isEmpty || !gone.isEmpty }
+>        if !own.unclean { return false }
+>        guard let previous else { return !good.isEmpty || !gone.isEmpty }
+# vault.previous keeps the keys of photos that were deleted for good
+file Core/Duties.swift
+<            gone.contains(item.id) && !item.words.isEmpty || item.photos.contains { $0.file != nil && (gone.contains(item.id) || ended.contains($0.id)) && !awaiting.contains($0.id) }
+>            gone.contains(item.id) && !item.words.isEmpty
+# a vault.previous that cannot be read stays after a Delete for Good
+file Core/Duties.swift
+<        guard let previous else { return !good.isEmpty || !gone.isEmpty }
+>        guard let previous else { return false }
+# vault.previous is replaced in every visit
+file Core/Duties.swift
+<        guard let previous else { return !good.isEmpty || !gone.isEmpty }
+>        guard let previous, previous.items.isEmpty else { return true }
+# a removed device that came back under a new name erases the last picture without asking
+file Core/Duties.swift
+<        if let sight {
+<            over = over.filter
+>        if let sight, own.earlier.isEmpty {
+>            over = over.filter
+# a removed device that came back does not say which pictures it misses, although it had them
+file Core/Duties.swift
+<missing:held.subtracting(good).subtracting(here)
+>missing:away.isEmpty ? held.subtracting(good).subtracting(here) : []
+# days that were over begin again when the clock is corrected
+file Core/Combining.swift
+<            if let since = own.since[id], since.over, !last.decided(since.mark) { return true }
+>            if false { return true }
+# a device that was removed in Settings goes on under its old name
+file Core/Duties.swift
+<        if away.contains(device) { return true }
+<        if let remembered {
+<            // A name that this vault gave up already only means that the Keychain is behind.
+<            if remembered.device == device ? remembered.count > count : !own.earlier.contains(remembered.device) { return true }
+<        }
+<        guard let sight, belongs(to:sight.account) else { return false }
+<        return sight.news.contains { ($0.body.seen[device] ?? 0) > count || $0.body.away.contains(device) }
+>        if let remembered {
+>            if remembered.device == device ? remembered.count > count : !own.earlier.contains(remembered.device) { return true }
+>        }
+>        guard let sight, belongs(to:sight.account) else { return false }
+>        return sight.news.contains { ($0.body.seen[device] ?? 0) > count }
+# a device that was removed in Settings comes back without the photos that it had not sent
+file Core/Duties.swift
+<        next.away.formUnion(next.own.earlier)
+>        next.away.formUnion(next.own.earlier)
+>        if remembered?.device == device, remembered?.count == count { for i in next.items.indices { for p in next.items[i].photos.indices where own.unsent.contains(next.items[i].photos[p].id) { next.items[i].photos[p].file = nil } } }
+# an older vault that was restored loses the photos in its Trash
+file Core/Duties.swift
+<        next.away.formUnion(next.own.earlier)
+>        next.away.formUnion(next.own.earlier)
+>        for i in next.items.indices { for p in next.items[i].photos.indices where next.items[i].photos[p].standing == .trash { next.items[i].photos[p].file = nil } }
+# a device whose vault is a restored one does not say which pictures it misses
+file Core/Duties.swift
+<missing:held.subtracting(good).subtracting(here)
+>missing:own.earlier.isEmpty ? held.subtracting(good).subtracting(here) : []
+# a text that was not chosen becomes a second item in the list
+file Core/Edits.swift
+<text:[pen.change(other.value)],place:[pen.change(.trash(now))]))
+>text:[pen.change(other.value)],place:[pen.change(.list)]))
+# a text that was not chosen is gone
+file Core/Edits.swift
+<        for record in others where !next
+>        for record in others where false && !next
+# a choice replaces a text that arrived after the question was opened
+file Core/Edits.swift
+<                record.text.replace(kept.value,with:pen) { known.contains($0.mark) }
+>                record.text.replace(kept.value,with:pen) { _ in true }
+# a device that kept a photo drops its picture when it is deleted for good, and leaves it to whoever put it back
+file Core/Edits.swift
+<        open.contains { stands($0.wanted,by:devices) || stands($0.version.mark,by:devices) }
+>        open.contains { stands($0.wanted,by:devices) }
+# giving a photo up on one device cancels the copy of another
+file Core/Edits.swift
+<                record.photos[p].state = (state+[pen.change(.good,leaving:state.map(\.mark))]).ordered
+>                record.photos[p].state = [pen.change(.good)]; _ = state
+# a device that kept a photo waits for good, although whoever put it back removed it again
+file Core/Edits.swift
+<                || state.contains { $0.mark.device == wanted.device && $0.place != .list && $0.seen.covers(wanted) }
+>                || state.contains { $0.mark.device == wanted.device && $0.place == .gone && $0.seen.covers(wanted) }
+# a device that kept a photo waits for good, although whoever put it back gave it up
+file Core/Edits.swift
+<                || state.contains { $0.mark.device == wanted.device && $0.place != .list && $0.seen.covers(wanted) }
+>                || state.contains { $0.mark.device == wanted.device && $0.place == .trash && $0.seen.covers(wanted) }
+# a device that kept a photo waits for one that nobody waits for
+file Core/Edits.swift
+<            return away.contains(wanted.device) || devices.contains(wanted.device)
+>            return devices.contains(wanted.device)
+# a device that kept a photo seals it again at once, although whoever put it back will do it
+file Core/Edits.swift
+<            return away.contains(wanted.device) || devices.contains(wanted.device)
+>            return true || devices.contains(wanted.device)
+# a photo that two devices sealed again raises no question
+file Core/Combining.swift
+<                guard a.added.apart(b.added) || !both.isEmpty else { continue }
+>                guard a.added.apart(b.added) else { continue }
+# a choice about a photo from before it was sealed again on two devices counts for both copies
+file Core/Combining.swift
+<                let one = a.was.union([a.id]).subtracting(both), two = b.was.union([b.id]).subtracting(both)
+>                let one = a.was.union([a.id]), two = b.was.union([b.id])
+# giving a photo up counts as a Delete for Good that knew of the Put Back
+file Core/Edits.swift
+<        let ended = state.filter { $0.place == .gone && !$0.gaveUp }
+>        let ended = state.filter { $0.place == .gone }
+# older words of a text go as soon as something else stands, and whether they are kept depends on the order
+file Core/Combining.swift
+<    return (standing+words.filter { !standing.contains($0) }).ordered
+>    return (standing.contains { !$0.value.isEmpty } ? standing : standing+words).ordered

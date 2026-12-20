@@ -1,0 +1,84 @@
+import AppKit
+
+// When the app covers and when it locks.
+//
+// Locked at once: the Mac sleeps, its screen locks, turns off or shows the screen saver, another person
+// takes it over, and the window is closed, put into the Dock or hidden. That is leaving on a desk.
+// Only covered: another app is in front. At a desk one value after the other goes into a form somewhere
+// else, and a finger for each of them would end in an app that is left open. One click brings it back.
+// Locked as well: three minutes without use, also while another app is in front.
+@MainActor final class Watch: NSObject {
+    // Posted by the system for this app.
+    static let workspace: [Notification.Name] = [
+        NSWorkspace.willSleepNotification,NSWorkspace.screensDidSleepNotification,NSWorkspace.sessionDidResignActiveNotification]
+    // Posted by the login window for every app on the Mac.
+    static let distributed: [Notification.Name] = [
+        Notification.Name("com.apple.screenIsLocked"),Notification.Name("com.apple.screensaver.didstart")]
+    private let desk: Desk, centers: [NotificationCenter]
+    private var model: AppModel { desk.model }
+    private var last: Date, timer: Timer?, events: Any?
+    var inFront: () -> Bool = { NSApp.isActive }
+
+    init(_ desk: Desk,workspace: NotificationCenter,everybody: NotificationCenter) {
+        self.desk = desk
+        centers = [workspace,everybody]
+        last = desk.model.now()
+        super.init()
+        for name in Self.workspace { workspace.addObserver(self,selector:#selector(gone(_:)),name:name,object:nil) }
+        for name in Self.distributed {
+            // Asked for at once, because such a notification waits while the app is in the background.
+            if let center = everybody as? DistributedNotificationCenter { center.addObserver(self,selector:#selector(gone(_:)),name:name,object:nil,suspensionBehavior:.deliverImmediately) }
+            else { everybody.addObserver(self,selector:#selector(gone(_:)),name:name,object:nil) }
+        }
+        model.touched()
+    }
+    // Every key, click and movement in the app counts as use.
+    func start() {
+        events = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.leftMouseDown,.rightMouseDown,.leftMouseDragged,.scrollWheel,.mouseMoved,.magnify]) { [weak self] event in
+            MainActor.assumeIsolated { self?.used() }
+            return event
+        }
+        let timer = Timer(timeInterval:5,repeats:true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        RunLoop.main.add(timer,forMode:.common)
+        self.timer = timer
+    }
+    func stop() {
+        timer?.invalidate()
+        if let events = events { NSEvent.removeMonitor(events) }
+        for center in centers { center.removeObserver(self) }
+    }
+
+    @objc private func gone(_ note: Notification) { MainActor.assumeIsolated { screenGone() } }
+    // Nobody asked to open anything when the Mac wakes up, so the lock screen waits for a click.
+    private func screenGone() {
+        model.moved(to:.inactive)
+        model.lock()
+        desk.locked()
+    }
+    // Left on purpose. Coming back asks for the finger by itself.
+    func left() {
+        model.moved(to:.background)
+        desk.locked()
+    }
+    func otherAppInFront() { model.moved(to:.inactive) }
+    func back() {
+        // First the minutes: what is over stays closed, however the window comes back.
+        if model.isOpen, overdue { left() }
+        used()
+        model.moved(to:.active)
+    }
+    // After the Mac was locked the app can be in front without having been away.
+    func used() {
+        guard !overdue || !model.isOpen else { return }
+        last = model.now()
+        if model.covered, inFront(), model.phase != .starting { model.moved(to:.active) }
+        model.touched()
+    }
+    private var overdue: Bool { abs(model.now().timeIntervalSince(last)) >= LockPolicy.idle }
+    func tick() {
+        model.tickPin()             // a wait for the Access PIN ends by itself
+        guard model.isOpen else { return }
+        if !overdue { model.watchCloud(); return }           // also behind another app: what was added on the phone should be here
+        if model.covered { left() } else { model.lock(); desk.locked() }
+    }
+}
