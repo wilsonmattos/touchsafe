@@ -56,7 +56,7 @@ enum JudgeTests { @MainActor static func run() async {
             ("over the edge",.whole,{ ScanSight(at:$0,cards:[card(0.9,0.2)]) }),("leaning",.flat,{ ScanSight(at:$0,cards:[card(lean:0.25)]) }),
             ("glare",.glare,{ ScanSight(at:$0,cards:[card(glare:0.05)]) }),("dark",.light,{ ScanSight(at:$0,cards:[card()],brightness:0.1) }),
             ("dark, nothing found",.light,{ ScanSight(at:$0,cards:[],brightness:0.1) }),("at its limit",.light,{ ScanSight(at:$0,cards:[card()],strained:true) }),
-            ("two",.one,{ ScanSight(at:$0,cards:[card(0.7,0,-0.28),card(0.7,0,0.28,look:2)]) }),("a receipt",.shape,{ ScanSight(at:$0,cards:[card(0.9,ratio:2.4)]) }),
+            ("two",.one,{ ScanSight(at:$0,cards:[card(0.7,0,-0.28),card(0.7,0,0.28,look:2)]) }),("a receipt, at last",.search,{ ScanSight(at:$0,cards:[card(0.9,ratio:2.4)]) }),
             ("cut off at one side",.whole,{ var c = card(0.7,sure:0.1); c.cut = true; c.seen = 3; return ScanSight(at:$0,cards:[c]) }),
             ("cut off at both",.farther,{ var c = card(1.02,sure:0.1); c.cut = true; c.fills = true; c.seen = 2; return ScanSight(at:$0,cards:[c]) }),
             ("only two sides, too large",.farther,{ var c = card(1.02,sure:0); c.seen = 2; c.apart = 0.64; return ScanSight(at:$0,cards:[c]) }),

@@ -57,6 +57,7 @@ final class DemoDevice: @unchecked Sendable {
     private let lock = NSLock()
     private var questions = 0, main = false, said: [String] = []
     var refusal: Error?             // what the person or the device answers
+    var during: (@Sendable () async -> Void)?       // runs while the question is on the screen: what the app is told then
     var keyProblem: Error?          // what the key does after a yes
     var now = 1_800_000_000
     var note: KeychainNote?         // what this device keeps in its Keychain
@@ -73,6 +74,7 @@ final class DemoDevice: @unchecked Sendable {
     func another() -> DeviceVaultService {
         DeviceVaultService(folder:folder,check:DeviceCheck(name:{ "Face ID" },person:{ [unowned self] reason in
             self.lock.withLock { self.questions += 1; self.said.append(reason) }
+            if let during = self.during { await during() }
             if let no = self.refusal { throw no }
             return { file in
                 self.lock.withLock { self.main = self.main || Thread.isMainThread }

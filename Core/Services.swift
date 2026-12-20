@@ -66,6 +66,9 @@ protocol VaultService: Sendable {
     func open(_ reason: String) async throws -> any VaultSession    // asks once; makes an empty vault when there is none
     func clearLockout() async throws
     func setAside() async throws            // the vault and its photos are renamed, never deleted
+    // This device was removed on another one: the vault, its photos and files, earlier vaults that were set aside, the Access PIN
+    // and the note of this device's name go. The Recovery Key in iCloud Keychain and the record of the trusted faces stay.
+    func eraseHere() async throws
     // The Access PIN, see AccessPin.swift. Each has a default for a vault without one.
     func pinState() async -> PinState       // never asks
     func open(pin: String) async throws -> any VaultSession     // throws PinProblem, LockProblem or FaceChanged
@@ -77,6 +80,7 @@ protocol VaultService: Sendable {
     func stillKnown() async throws
 }
 extension VaultService {
+    func eraseHere() async throws { throw Problem("Nothing can be erased here.") }
     func pinState() async -> PinState { .off }
     func open(pin: String) async throws -> any VaultSession { throw PinProblem.off }
     func setPin(_ pin: String,for session: any VaultSession) async throws { throw Problem("An Access PIN is not available here.") }
@@ -115,6 +119,7 @@ protocol VaultSession: Sendable {
     func notePasswordSaved() async throws
     func isBackupPassword(_ password: String) async throws -> Bool
     func devices() async -> [KnownDevice]
+    func rename(_ name: String) async throws                        // this device, see DeviceLabel
     func remove(device: UUID) async throws
     func copies() async -> [DailyCopy]
     func items(in copy: DailyCopy) async throws -> [Item]

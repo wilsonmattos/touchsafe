@@ -244,3 +244,7 @@ file Core/Edits.swift
 file Core/Combining.swift
 <    return (standing+words.filter { !standing.contains($0) }).ordered
 >    return (standing.contains { !$0.value.isEmpty } ? standing : standing+words).ordered
+# a removed device erases itself although the device that removed it did not know everything it knows
+file Core/Duties.swift
+<        return removals.contains { names.contains($0.device) && !ours.contains($0.mark.device) && $0.seen.covers(seen) }
+>        return removals.contains { names.contains($0.device) && !ours.contains($0.mark.device) }

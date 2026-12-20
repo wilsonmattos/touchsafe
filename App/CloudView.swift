@@ -26,9 +26,9 @@ struct CloudSettings: View {
                     if status.leftBehind { line("Connect with the New Recovery Key","TouchSafe was started over") { model.desk.page = .connect } }
                     else if status.keyChanged { line("Type the New Recovery Key","It was changed on another device") { model.desk.page = .connect } }
                     else if status.older != nil { line("Connect Your Other Device","It has another Recovery Key") { model.desk.page = .connect } }
-                    line("Recovery Key",status.passwordSaved ? "Kept somewhere else" : "Not saved yet") { model.desk.page = .password }
+                    line("Recovery Key",status.passwordSaved ? nil : "Not saved yet") { model.desk.page = .password }
                     line("Devices",nil) { model.openDevices() }
-                    line("Daily Copies","Take an item back") { model.openCopies() }
+                    line("Daily Backups",nil) { model.openCopies() }
                     line("Turn Off iCloud",nil) { model.desk.question = .off }
                 }
             }
@@ -254,7 +254,7 @@ private struct ErasePage: View {
                     Text("Your items stay on this \(Device.name), and iCloud is off here. You can turn it on again at any time, as a new start with a new Recovery Key.").font(.title3).foregroundStyle(Theme.soft)
                 } else {
                     Text(rest ? "Delete the rest of the iCloud copy?" : "Delete the iCloud copy?").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                    Text("Everything TouchSafe keeps in your iCloud is erased: the files of your devices, the daily copies, all pictures and files, and any Set Aside folders. This cannot be undone.").font(.title3)
+                    Text("Everything TouchSafe keeps in your iCloud is erased: the files of your devices, the daily backups, all pictures and files, and any Set Aside folders. This cannot be undone.").font(.title3)
                     Text("Your items, pictures and files stay on this \(Device.name). Your other devices keep their own items, but stop syncing.").font(.title3).foregroundStyle(Theme.soft)
                     if !rest { needs(desk.erase) }
                 }
@@ -289,7 +289,7 @@ private struct ErasePage: View {
                             Text(device.lastSeen.map { "Last used \($0.formatted(date:.abbreviated,time:.omitted))" } ?? "Not in iCloud right now").font(.body).foregroundStyle(Theme.soft)
                         }
                         .accessibilityElement(children:.combine)
-                        BigButton("Remove",kind:.plain) { model.desk.question = .remove(device) }.accessibilityLabel("Remove \(device.name)")
+                        BigButton("Remove",kind:.plain) { Task { await model.askRemove(device) } }.disabled(model.desk.working).accessibilityLabel("Remove \(device.name)")
                     }
                     .frame(maxWidth:.infinity,alignment:.leading).padding(16).slab()
                 }
@@ -390,8 +390,13 @@ private struct PasswordPage: View {
     }
 }
 
+// Every device that may still use iCloud. This one can be renamed, and the name reaches the others. Another one can be
+// removed, after Face ID or Touch ID and a warning; this one turns iCloud off instead.
 private struct DevicesPage: View {
     @Environment(AppModel.self) private var model
+    @State private var renaming = false         // this device's name is being typed
+    @State private var typed = ""
+    @FocusState private var typing: Bool
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:0) {
@@ -399,12 +404,21 @@ private struct DevicesPage: View {
                 Text("Remove a device only when you do not use it anymore.").font(.title3).foregroundStyle(Theme.soft).padding(.top,6).padding(.bottom,20)
                 ForEach(model.desk.devices) { device in
                     VStack(alignment:.leading,spacing:12) {
-                        VStack(alignment:.leading,spacing:2) {
-                            Text(device.name).font(.title3.weight(.semibold))
-                            Text(device.isThis ? "This device" : seen(device)).font(.body).foregroundStyle(Theme.soft)
+                        if device.isThis, renaming { field } else {
+                            VStack(alignment:.leading,spacing:2) {
+                                Text(device.name).font(.title3.weight(.semibold))
+                                Text(device.isThis ? "This device" : seen(device)).font(.body).foregroundStyle(Theme.soft)
+                            }
+                            .accessibilityElement(children:.combine)
                         }
-                        .accessibilityElement(children:.combine)
-                        if !device.isThis { BigButton("Remove",kind:.plain) { model.desk.question = .remove(device) }.accessibilityLabel("Remove \(device.name)") }
+                        if device.isThis {
+                            if !renaming {
+                                BigButton("Rename",symbol:"pencil",kind:.plain) { (typed,renaming,typing) = (device.name,true,true) }.accessibilityLabel("Rename \(device.name)")
+                                Text("To stop syncing this \(Device.name), turn iCloud off in Settings.").font(.body).foregroundStyle(Theme.soft).fixedSize(horizontal:false,vertical:true)
+                            }
+                        } else {
+                            BigButton("Remove",kind:.plain) { Task { await model.askRemove(device) } }.disabled(model.desk.working).accessibilityLabel("Remove \(device.name)")
+                        }
                     }
                     .frame(maxWidth:.infinity,alignment:.leading).padding(16).slab().padding(.bottom,12)
                 }
@@ -413,7 +427,35 @@ private struct DevicesPage: View {
             .fixedSize(horizontal:false,vertical:true).page()
         }
         .paper().cloudQuestion(when:true)
-        .safeAreaInset(edge:.bottom,spacing:0) { if model.desk.question == nil { BottomBar { BigButton("Done") { model.desk.page = nil } } } }
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            if model.desk.question == nil {
+                BottomBar {
+                    if renaming {
+                        BigButton("Cancel",kind:.plain) { (renaming,typing) = (false,false); model.desk.problem = nil }.disabled(model.desk.working)
+                        BigButton("Save",symbol:"checkmark",busy:model.desk.working) { save() }.disabled(DeviceLabel.tidy(typed) == nil)
+                    } else { BigButton("Done") { model.desk.page = nil } }
+                }
+            }
+        }
+    }
+    private var field: some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text("Name of this \(Device.name)").font(.body.weight(.semibold)).foregroundStyle(Theme.soft)
+            TextField("",text:$typed,prompt:Text("Name").foregroundStyle(Theme.soft))
+                .textFieldStyle(.plain).font(.title3).foregroundStyle(Theme.ink)
+                .autocorrectionDisabled().textInputAutocapitalization(.words).submitLabel(.done).onSubmit(save)
+                .focused($typing)
+                .onChange(of:typed) { if typed.count > DeviceLabel.longest { typed = String(typed.prefix(DeviceLabel.longest)) } }
+                .padding(.horizontal,16).frame(minHeight:Metrics.button)
+                .background(Theme.raised,in:RoundedRectangle(cornerRadius:Metrics.corner,style:.continuous))
+                .overlay(RoundedRectangle(cornerRadius:Metrics.corner,style:.continuous).strokeBorder(Theme.hairline,lineWidth:1))
+                .accessibilityLabel("Name of this \(Device.name)")
+            Text("Your other devices show it once they are connected.").font(.body).foregroundStyle(Theme.soft).fixedSize(horizontal:false,vertical:true)
+        }
+    }
+    private func save() {
+        guard renaming, !model.desk.working else { return }
+        Task { if await model.renameDevice(typed) { (renaming,typing) = (false,false) } }
     }
     private func seen(_ device: KnownDevice) -> String { device.lastSeen.map { "Last used \($0.formatted(date:.abbreviated,time:.omitted))" } ?? "Not in iCloud right now" }
 }
@@ -425,13 +467,13 @@ private struct CopiesPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:0) {
-                Text(open.map { day($0) } ?? "Daily Copies").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                Text(open.map { day($0) } ?? "Daily Backups").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 Text(open == nil ? "One for each day with changes, the last 30. Open one to take an item back." : "Touch an item to put it back into your list.").font(.title3).foregroundStyle(Theme.soft).padding(.top,6).padding(.bottom,20)
                 if let problem = model.desk.problem { ProblemLabel(problem).padding(.bottom,16) }
                 if let copy = open {
                     let gone = items.filter { item in !model.items.contains { $0.id == item.id } }
-                    if gone.isEmpty { Text("Everything in this copy is in your list.").font(.title3) } else { list(gone.map { ($0.id.uuidString,$0.shownTitle,$0.kind.title) }) { id in if let item = gone.first(where:{ $0.id.uuidString == id }) { Task { await model.bring(item,from:copy) } } } }
-                } else if model.desk.copies.isEmpty { Text("There is no daily copy yet.").font(.title3) } else {
+                    if gone.isEmpty { Text("Everything in this backup is in your list.").font(.title3) } else { list(gone.map { ($0.id.uuidString,$0.shownTitle,$0.kind.title) }) { id in if let item = gone.first(where:{ $0.id.uuidString == id }) { Task { await model.bring(item,from:copy) } } } }
+                } else if model.desk.copies.isEmpty { Text("There is no daily backup yet.").font(.title3) } else {
                     list(model.desk.copies.map { ($0.id,day($0),nil) }) { id in if let copy = model.desk.copies.first(where:{ $0.id == id }) { Task { items = await model.items(in:copy) ?? []; open = copy } } }
                 }
             }

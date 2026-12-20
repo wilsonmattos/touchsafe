@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs the iPhone and iPad app with made-up cards in the simulator, without its window.
 #   bash iOS/sim.sh build
-#   bash iOS/sim.sh shot <scenario> <screen> [dark] [big] [touch] [camera] [pin] [reveal] [pad] [kind=K] [icloud=S] [wait=N]
+#   bash iOS/sim.sh shot <scenario> <screen> [dark] [big] [touch] [camera] [pin] [reveal] [removed] [pad] [kind=K] [icloud=S] [wait=N]
 #                                           big: the largest text. touch: with Touch ID. pad: on the iPad
 #   bash iOS/sim.sh test [pad] [testName…]  real touches, from iOS/UITests. Without a name: all of them
 #   bash iOS/sim.sh start <scenario> <screen> [pad]     leave it running
@@ -108,6 +108,7 @@ shot() {
         camera) more+=(-camera YES) ;;
         pin) more+=(-pin YES) ;;                    # an Access PIN is set
         reveal) more+=(-reveal 8) ;;                # the PIN or Social Security number of the page shown, 8 seconds left
+        removed) more+=(-removedHere YES) ;;        # this device was removed on another one and erased itself, see AppModel.eraseRemoved
         icloud=*) more+=(-icloud "${word#icloud=}" -cloudOffered YES); name+="-${word#icloud=}"; continue ;;
         pad) ;;
         kind=*) more+=(-kind "${word#kind=}"); name+="-${word#kind=}"; continue ;;

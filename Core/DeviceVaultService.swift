@@ -217,6 +217,18 @@ final class DeviceVaultService: VaultService, @unchecked Sendable {
         }
     }
 
+    // The folder leaves its place in one step, so an end in the middle leaves the whole vault or none. What is left of it is
+    // erased at the next start, see VaultFolder.prepare. The face record stays: without it any face that was added since
+    // could take the Recovery Key from iCloud Keychain untyped and open everything again.
+    func eraseHere() async throws {
+        await lock.withLock({ latest })?.retire()
+        try await away {
+            try self.pins?.turnOff()
+            try self.note.remove()
+            try self.folder.erasingAll(self.clock())
+        }
+    }
+
     private func read(_ opener: DeviceCheck.Opener) throws -> VaultVisit {
         try folder.prepare()
         let existed = exists

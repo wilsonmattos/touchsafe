@@ -110,18 +110,45 @@ enum Demo {
 
 private extension Item { func with(_ id: UUID) -> Item { var copy = self; copy.id = id; return copy } }
 
-// -faceSheet first|late: Face ID's question as on a device. A simulator asks nothing, but a real iPhone or iPad
-// sends the app to inactive while its sheet is up, so the cover comes and goes. first: the app is in front again just
-// before the answer arrives. late: the answer arrives while the app is still inactive, and it comes to the front a moment after.
+// -faceSheet first|late|slow|after: Face ID's question as on a device. A simulator asks nothing, but a real iPhone or
+// iPad sends the app to inactive while its sheet is up, so the cover comes and goes, and the system does not say in which
+// order the answer and the app's return come. first: the app is in front again just before the answer. late: the answer
+// comes while the app is still inactive, and the app a moment after. slow: the same, with the app back 2.5 seconds after
+// the answer, as measured on iPhones with the Dynamic Island since iOS 18.4. after: the answer comes before the app hears
+// that the sheet is up. Tests play their own steps the same way.
 enum DemoFaceSheet {
+    enum Step: Equatable, Sendable { case scene(AppScene), wait(Double), answer }
     @MainActor static var moved: ((AppScene) -> Void)?
-    static var order: String? { UserDefaults.standard.string(forKey:"faceSheet") }
+    @MainActor static var steps: [Step]?            // a test's own; otherwise those of -faceSheet
+    static func steps(_ order: String) -> [Step]? {
+        switch order {
+        case "first": return [.scene(.inactive),.wait(0.6),.scene(.active),.answer]
+        case "late": return [.scene(.inactive),.wait(0.6),.answer,.wait(0.3),.scene(.active)]
+        case "slow": return [.scene(.inactive),.wait(0.6),.answer,.wait(2.5),.scene(.active)]
+        case "after": return [.answer,.wait(0.05),.scene(.inactive),.wait(0.6),.scene(.active)]
+        default: return nil
+        }
+    }
     static func ask() async {
-        guard let order else { try? await Task.sleep(for:.seconds(0.2)); return }          // as if the face was seen
-        await MainActor.run { moved?(.inactive) }
-        try? await Task.sleep(for:.seconds(0.6))
-        if order == "late" { Task { try? await Task.sleep(for:.seconds(0.3)); await MainActor.run { moved?(.active) } } }
-        else { await MainActor.run { moved?(.active) } }
+        let steps = await MainActor.run { Self.steps } ?? UserDefaults.standard.string(forKey:"faceSheet").flatMap(steps)
+        guard let steps else { try? await Task.sleep(for:.seconds(0.2)); return }          // as if the face was seen
+        await play(steps) { scene in moved?(scene) }
+    }
+    // Plays the steps up to the answer and returns then; the rest goes on while the answer reaches the app.
+    static func play(_ steps: [Step],_ moved: @escaping @MainActor (AppScene) -> Void) async {
+        let answer = steps.firstIndex(of:.answer) ?? steps.endIndex
+        func run(_ part: ArraySlice<Step>) async {
+            for step in part {
+                switch step {
+                case .scene(let scene): await MainActor.run { moved(scene) }
+                case .wait(let seconds): try? await Task.sleep(for:.seconds(seconds))
+                case .answer: break
+                }
+            }
+        }
+        await run(steps[..<answer])
+        let rest = steps[min(answer+1,steps.endIndex)...]
+        if !rest.isEmpty { Task { await run(rest) } }
     }
 }
 
@@ -214,6 +241,7 @@ final class DemoVault: VaultService, @unchecked Sendable {
     }
     func clearLockout() async throws { lock.withLock { if problem == .lockedOut { problem = nil } } }
     func setAside() async throws { lock.withLock { problem = nil; saved = nil }; try? pins.turnOff() }
+    func eraseHere() async throws { lock.withLock { problem = nil; saved = nil; pictures = [:] }; try pins.turnOff() }
     func pinState() async -> PinState { pins.state(exists ? Self.header : nil) }
     func open(pin: String) async throws -> any VaultSession {
         guard exists else { throw PinProblem.off }

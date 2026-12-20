@@ -89,7 +89,7 @@ private final class Gear: @unchecked Sendable {
             if refuses.on, [Ask.startOver,Ask.changeKey,Ask.eraseCloud].map(\.text).contains(reason) { throw LockProblem.failed }; return { file in
             guard FileManager.default.fileExists(atPath:file.path) else { return (nil,DemoDevice.blank,device.key) }
             let raw = try readLimited(file); return (raw,try DeviceFile.read(raw),device.key)
-        } },passcode:{ _ in }),clock:{ device.now },note:NoteKeeper(read:{ device.note },write:{ device.note = $0 }),cloud:box,pins:PinGuard(chip:DemoChip().chip,store:pins.store))
+        } },passcode:{ _ in }),clock:{ device.now },note:NoteKeeper(read:{ device.note },write:{ device.note = $0 },remove:{ device.note = nil }),cloud:box,pins:PinGuard(chip:DemoChip().chip,store:pins.store))
     }
     @discardableResult func open() async throws -> [Item] { visit = try await service.open("test"); return await visit.items() }
     @discardableResult func sync() async -> [Item] { await visit.sync() }
@@ -669,7 +669,37 @@ enum CloudTests { @MainActor static func run() async {
         try expect(model.showsCover && model.desk.key == key,"the cover alone took it away")
         model.moved(to:.background); try expect(!model.isOpen && model.desk.key == nil,"still there after the lock")
     }
-    await test("T-39 T-91 iCloud is offered once, shows its password, and says Not saved yet until it is kept elsewhere") {
+    // The sheet in each order a device may use, played step by step, see DemoFaceSheet. slow and longer bring the app back
+    // seconds after the answer, as iPhones with the Dynamic Island do since iOS 18.4; after brings the sheet after the answer.
+    let orders: [(String,[DemoFaceSheet.Step])] = ["first","late","slow","after"].map { ($0,DemoFaceSheet.steps($0)!) }
+        + [("longer",[.scene(.inactive),.wait(0.3),.answer,.wait(4.5),.scene(.active)])]
+    func play(_ steps: [DemoFaceSheet.Step],_ gear: Gear,_ model: AppModel) { gear.questions.around = { await DemoFaceSheet.play(steps) { model.moved(to:$0) } } }
+    await test("T-505 with Face ID's sheet in every order a device may use, Show Recovery Key shows the key after the yes, and it stays") {
+        for (name,steps) in orders {
+            let gear = try Gear(try Sky()), model = try await keyPage(gear), key = await model.backupPassword()
+            play(steps,gear,model); await model.showRecoveryKey()
+            try expect(key != nil && model.desk.key == key && !model.showsCover,"\(name): not shown after the yes: \(model.banner?.text ?? "no words")")
+            try await Task.sleep(for:.seconds(name == "after" ? 0.8 : 0.1))
+            try expect(model.desk.key == key && !model.showsCover && model.desk.page == .password,"\(name): the key went away")
+        }
+    }
+    await test("T-506 with Face ID's sheet in every order, after Change Recovery Key the new key is shown, and Copy puts it on the clipboard for nearby devices") {
+        for (name,steps) in orders {
+            let gear = try Gear(try Sky()), copies = Copies()
+            var phone = PhoneActions(); phone.copy = { copies.texts.append($0); copies.reach.append($1) }
+            let model = try await keyPage(gear,phone), old = await model.backupPassword(), before = gear.questions.asked.count
+            play(steps,gear,model)
+            model.desk.question = .changeKey; await model.answerCloud()
+            let made = await model.backupPassword()
+            try expect(made != nil && made != old && model.desk.key == made,"\(name): the new key is not shown: \(model.desk.problem ?? "")")
+            try await until("\(name): in front again after the sheet of the change") { !model.showsCover }; try await Task.sleep(for:.milliseconds(300))      // a person looks before Copy
+            await model.copyRecoveryKey()
+            try expect(copies.texts == [made!] && copies.reach == [.nearbyDevices],"\(name): \(copies.texts.count) copies, reach \(copies.reach): \(model.banner?.text ?? "no words")")
+            try expect(model.banner?.text == "Copied. Gone from the clipboard in 30 seconds." && model.desk.key == made,"\(name): the words \(model.banner?.text ?? "none"), or Copy hid the key")
+            try expect(gear.questions.asked.dropFirst(before) == [Ask.changeKey.text,Ask.copyKey.text],"\(name): asked \(gear.questions.asked.dropFirst(before))")
+        }
+    }
+    await test("T-39 T-91iCloud is offered once, shows its password, and says Not saved yet until it is kept elsewhere") {
         UserDefaults.standard.removeObject(forKey:"cloudOffered")
         let sky = try Sky(), chain = Chain(), model = await app(try Gear(sky,chain)), desk = model.desk
         // A new vault offers the Access PIN first, and iCloud when that closes.
@@ -1422,5 +1452,127 @@ enum CloudTests { @MainActor static func run() async {
         // The word goes into the file and comes back, and a file without it is not off.
         let read = try News(word.json), plain = try News(News(body:VaultBody()).json)
         try expect(read.off && !plain.off && plain.json.fields?["off"] == nil,"the word does not go through the file")
+    }
+
+    // Settings, Devices. The rules are in DeviceTests.
+    await test("T-530 a device renamed in Settings is shown by that name on the other devices once its file arrives, and a later name replaces it") {
+        let (_,all) = try await pair(2)
+        try await all[0].visit.rename("  Kitchen iPad ")
+        var list = await all[0].visit.devices()
+        try expect(list[0].isThis && list[0].name == "Kitchen iPad","here: \(list.map(\.name))")
+        await settle(all); list = await all[1].visit.devices()
+        try expect(list.first { !$0.isThis }?.name == "Kitchen iPad","there: \(list.map(\.name))")
+        try await refuses("an empty name is taken") { try await all[0].visit.rename("   ") }
+        try await all[0].visit.rename("Hall iPad"); await settle(all); list = await all[1].visit.devices()
+        try expect(list.first { !$0.isThis }?.name == "Hall iPad","the later name did not arrive: \(list.map(\.name))")
+    }
+    await test("T-531 a device removed on another one erases everything TouchSafe keeps there when it is opened next, writes nothing more in iCloud, and starts as new; connected again it has every item") {
+        let (sky,all) = try await pair(2), (keeper,gone) = (all[0],all[1])
+        _ = try await gone.visit.save(demoCard("Birch"),adding:[demoPhoto("b")]); await settle(all)
+        _ = try await keeper.visit.save(demoCard("Alder"),adding:[demoPhoto("a")]); await settle(all)
+        try await gone.service.setPin("482916",for:gone.visit)
+        let name = try gone.device.saved().device
+        try expect(gone.device.note != nil && gone.pins.seal != nil && gone.ids.count == 2,"nothing to erase")
+        try await keeper.visit.remove(device:name); await keeper.sync()
+        let before = sky.names()
+        let model = AppModel(Services(vault:gone.service,pictures:ImagePictureCleaner(),cloud:gone.box))
+        await model.start(); model.moved(to:.active); await model.takeStep()
+        try await until("erased") { !gone.service.exists && !model.isOpen && model.problemWords != nil }
+        try expect(model.isFirst && model.problemWords?.title == "This \(Device.name) was removed","the door says \(model.problemWords?.title ?? "nothing")")
+        try expect(gone.device.note == nil && gone.pins.seal == nil && !FileManager.default.fileExists(atPath:gone.device.folder.url.path),"something is left here")
+        try expect(sky.names() == before,"it wrote in iCloud: \(sky.names().symmetricDifference(before))")
+        try expect(gone.faces.record != nil,"the record of the trusted faces went, so any face could take the Recovery Key untyped")
+        // As new: a new vault, and iCloud is offered again. Connected, it has everything again under a new name.
+        await model.takeStep(); try await until("a new vault") { model.isOpen }
+        try expect(!UserDefaults.standard.bool(forKey:AppModel.offered),"iCloud is not offered again")
+        try expect(model.problemWords == nil && !Remembered.removedHere && model.items.isEmpty,"the words stay, or something came back by itself")
+        try await gone.open(); _ = try await gone.visit.connect(secret); await settle([keeper,gone])
+        try expect(Set(await gone.visit.items().map(\.title)) == ["Alder","Birch"] && gone.ids.count == 2,"an item or a picture is missing")
+        try expect(try gone.device.saved().device != name,"it came back under the removed name")
+    }
+    await test("T-532 devices that removed each other before either heard of it, or in a ring, erase nothing and keep every item and picture") {
+        for count in [2,3] {
+            let (_,all) = try await pair(count)
+            for (n,each) in all.enumerated() { _ = try await each.visit.save(demoCard("Card \(n)"),adding:[demoPhoto("\(n)")]) }
+            await settle(all)
+            let names = try all.map { try $0.device.saved().device }
+            for n in all.indices { try await all[n].visit.remove(device:names[(n+1)%count]) }
+            await settle(all,4)
+            for (n,each) in all.enumerated() {
+                let status = await each.visit.cloud(), titles = Set(await each.visit.items().map(\.title))
+                try expect(!status.removed && each.service.exists && titles.count == count && each.ids.count == count,"\(count) devices, device \(n): \(titles), \(each.ids.count) pictures, removed \(status.removed)")
+                if count == 2 { try expect(!status.on && status.gone,"device \(n): no device file is left, and iCloud stays on: \(status)") }
+            }
+        }
+    }
+    await test("T-533 erasing a removed device takes the vault folder away in one step with the vaults set aside beside it, and an end in the middle is finished at the next start") {
+        let gear = try Gear(try Sky()); try await gear.open(); _ = try await gear.visit.save(demoCard("Alder"),adding:[demoPhoto("a")])
+        try await gear.service.setAside(); try await gear.open(); _ = try await gear.visit.save(demoCard("Birch"),adding:[])
+        let parent = gear.device.folder.url.deletingLastPathComponent(), files = FileManager.default
+        try expect(try files.contentsOfDirectory(atPath:parent.path).count == 2,"no vault was set aside")
+        try await gear.service.eraseHere()
+        try expect(try files.contentsOfDirectory(atPath:parent.path).isEmpty && !gear.service.exists,"left: \(try files.contentsOfDirectory(atPath:parent.path))")
+        try await refuses("the visit before goes on") { _ = try await gear.visit.save(demoCard("Late"),adding:[]) }
+        try files.createDirectory(at:parent.appendingPathComponent("TouchSafe.erasing-1-abc"),withIntermediateDirectories:true)
+        try await gear.open()
+        try expect(try files.contentsOfDirectory(atPath:parent.path) == ["TouchSafe"],"left: \(try files.contentsOfDirectory(atPath:parent.path))")
+    }
+    await test("T-535 Remove asks Face ID or Touch ID first and then the warning that says what happens; a refusal shows nothing; this device is never offered; the name is changed without a question") {
+        let (_,all) = try await pair(2), gear = all[0]; await settle(all)
+        let model = AppModel(Services(vault:gear.service,pictures:ImagePictureCleaner(),cloud:gear.box))
+        await model.start(); model.moved(to:.active); await model.takeStep(); try await until("open") { model.isOpen }
+        model.settings = true; model.openDevices(); try await until("the devices") { model.desk.page == .devices && model.desk.devices.count == 2 }
+        let other = model.desk.devices.first { !$0.isThis }!, this = model.desk.devices.first(where:\.isThis)!
+        gear.questions.refused = [.removeDevice]; var before = gear.questions.asked.count
+        await model.askRemove(other)
+        try expect(model.desk.question == nil && gear.questions.asked.dropFirst(before) == [Ask.removeDevice.text],"asked \(gear.questions.asked.dropFirst(before)), question \(String(describing:model.desk.question))")
+        gear.questions.refused = []; model.desk.problem = nil
+        for late in [false,true] {
+            model.desk.question = nil; let seen = sheet(gear,model,late:late)
+            await model.askRemove(other)
+            try expect(model.desk.question == .remove(other) && seen.covered == 1 && !model.showsCover,"late \(late): \(String(describing:model.desk.question)), covered \(seen.covered)")
+        }
+        gear.questions.around = nil
+        // The warning, word for word, for a device seen 3 days ago, 90 days ago, today, and never.
+        let now = Date(timeIntervalSince1970:1_900_000_000), rest = "If you still use it, keep it.\n\nIf TouchSafe opens on it again, it erases its items, pictures, files and Access PIN, unless something there never reached your other devices."
+        for (seen,start) in [(3.0,"It was used 3 days ago. "),(90,"It was used 90 days ago. "),(0.2,"It was used today. "),(1.5,"It was used yesterday. ")] {
+            let device = KnownDevice(id:other.id,name:"iPad",isThis:false,lastSeen:now.addingTimeInterval(-seen*86_400))
+            try expect(CloudDesk.Question.remove(device).text(now) == start+rest,CloudDesk.Question.remove(device).text(now))
+        }
+        let never = KnownDevice(id:other.id,name:"iPad",isThis:false,lastSeen:nil)
+        try expect(CloudDesk.Question.remove(never).text(now) == rest && CloudDesk.Question.remove(never).title == "Remove iPad?","never seen: \(CloudDesk.Question.remove(never).text(now))")
+        try expect(CloudDesk.Question.remove(never).go == "Remove" && CloudDesk.Question.remove(never).stay == "Keep It","the buttons")
+        model.desk.question = nil; before = gear.questions.asked.count
+        await model.askRemove(this)
+        try expect(model.desk.question == nil && gear.questions.asked.count == before,"this device can be removed")
+        before = gear.questions.asked.count
+        try expect(await model.renameDevice("Den iPhone") && model.desk.devices.first(where:\.isThis)?.name == "Den iPhone" && gear.questions.asked.count == before,"renamed: \(model.desk.devices.map(\.name))")
+        try expect(await !model.renameDevice("") && model.desk.problem == DeviceLabel.problem,"an empty name: \(model.desk.problem ?? "none")")
+        model.desk.question = .remove(other); await model.answerCloud()
+        try await until("removed") { model.desk.devices.count == 1 }
+    }
+    await test("T-536 with Face ID's sheet in every order, also the app back 2.5 seconds after the yes, the warning of Remove comes once the app is in front and stays; a sheet that never goes shows none and says so") {
+        let (_,all) = try await pair(2), gear = all[0]; await settle(all)
+        let model = AppModel(Services(vault:gear.service,pictures:ImagePictureCleaner(),cloud:gear.box))
+        await model.start(); model.moved(to:.active); await model.takeStep(); try await until("open") { model.isOpen }
+        model.settings = true; model.openDevices(); try await until("the devices") { model.desk.page == .devices && model.desk.devices.count == 2 }
+        let other = model.desk.devices.first { !$0.isThis }!
+        for order in ["first","late","slow","after"] {
+            (model.desk.question,model.desk.problem) = (nil,nil)
+            play(DemoFaceSheet.steps(order)!,gear,model)
+            await model.askRemove(other)
+            try expect(model.desk.question == .remove(other) && !model.showsCover && model.desk.problem == nil,
+                       "\(order): question \(String(describing:model.desk.question)), covered \(model.showsCover), \(model.desk.problem ?? "no words")")
+            try await Task.sleep(for:.seconds(1))          // the rest of the sheet has played
+            try expect(model.desk.question == .remove(other) && !model.showsCover,"\(order): the warning went with the sheet")
+        }
+        // Still inactive long after the answer, as after a pull at Control Center: no warning, and the words say so.
+        (model.desk.question,model.desk.problem) = (nil,nil); model.sheetPatience = .seconds(0.5)
+        play([.scene(.inactive),.wait(0.2),.answer,.wait(3),.scene(.active)],gear,model)
+        await model.askRemove(other)
+        try expect(model.desk.question == nil && model.desk.problem == "Nothing was changed. Try again.","a warning under the cover, or no words: \(String(describing:model.desk.question)), \(model.desk.problem ?? "none")")
+        try await Task.sleep(for:.seconds(3.2))
+        try expect(model.desk.question == nil && !model.showsCover,"the warning came later by itself")
+        gear.questions.around = nil
     }
 } }

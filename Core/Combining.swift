@@ -18,6 +18,9 @@ extension VaultBody {
         next.accepted.formUnion(other.accepted)
         next.away.formUnion(other.away)
         next.names.merge(other.names) { max($0,$1) }
+        next.labels.merge(other.labels) { $0.newer($1) }
+        for (id,label) in next.labels { next.names[id] = label.name }      // what older versions read
+        next.removals = Self.joined(removals,other.removals)
         next.reader = max(reader,other.reader)          // what came in may need it
         next.strange = Self.joined(strange,other.strange)
         var all = Dictionary(uniqueKeysWithValues:items.map { ($0.id,$0) })
@@ -26,6 +29,9 @@ extension VaultBody {
         return next
     }
     fileprivate static func joined(_ a: [JSON],_ b: [JSON]) -> [JSON] { Set(a+b).sorted { $0.line < $1.line } }
+    static func joined(_ a: [Removal],_ b: [Removal]) -> [Removal] {
+        a == b ? a : Set(a+b).sorted { ($0.mark,$0.device.uuidString,Change.json($0.seen).line) < ($1.mark,$1.device.uuidString,Change.json($1.seen).line) }
+    }
     fileprivate static func joined(_ a: [String:JSON],_ b: [String:JSON]) -> [String:JSON] { a.merging(b) { $0.line > $1.line ? $0 : $1 } }
 
     // What time and the deletions known by now do to the vault of this device. `old` is the vault

@@ -46,6 +46,11 @@ enum Remembered {
         get { UserDefaults.standard.string(forKey:"look").flatMap(Look.init) ?? .system }
         set { UserDefaults.standard.set(newValue.rawValue,forKey:"look") }
     }
+    // This device was removed on another one and erased itself. The door says so until a new vault is made.
+    static var removedHere: Bool {
+        get { UserDefaults.standard.bool(forKey:"removedHere") }
+        set { UserDefaults.standard.set(newValue,forKey:"removedHere") }
+    }
     // That a shared picture is out of our hands has been said.
     static var toldSharing: Bool {
         get { UserDefaults.standard.bool(forKey:"toldSharing") }

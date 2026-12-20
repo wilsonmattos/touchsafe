@@ -81,6 +81,10 @@ import AppKit
         Screen(name:"cloud-typed",scenario:.mixed,go:{ o in o.model.desk.page = .connect },sky:.typed),
         Screen(name:"cloud-password",scenario:.mixed,go:{ o in o.model.settings = true; o.model.desk.page = .password },sky:.unsaved),
         Screen(name:"cloud-devices",scenario:.mixed,go:{ o in o.model.openDevices(); await o.until("the devices") { o.model.desk.page == .devices } },sky:.on),
+        Screen(name:"cloud-remove",scenario:.mixed,go:{ o in
+            o.model.openDevices(); await o.until("the devices") { o.model.desk.page == .devices }
+            if let other = o.model.desk.devices.first(where:{ !$0.isThis && $0.lastSeen != nil }) { o.model.desk.question = .remove(other) }
+        },sky:.on),
         Screen(name:"cloud-copies",scenario:.mixed,go:{ o in o.model.openCopies(); await o.until("the copies") { o.model.desk.page == .copies } },sky:.on),
         Screen(name:"cloud-off",scenario:.mixed,go:{ o in o.model.desk.question = .off },sky:.on),
         Screen(name:"cloud-erase",scenario:.mixed,go:{ o in o.model.openErase(); await o.until("the check") { o.model.desk.erase != nil } },sky:.on),

@@ -69,6 +69,17 @@ struct CloudStatus: Equatable, Sendable {
     var keyChanged = false                  // the Recovery Key was changed on another device, and the new one is not here. `older` asks for it
     var gone = false                        // off: the iCloud copy was deleted elsewhere, so iCloud was turned off here. The items stay
     var unfinished = false                  // off: Delete the iCloud Copy did not erase everything yet
+    var removed = false                     // this device was removed on another one, and erases everything TouchSafe keeps here
+}
+
+// A name that the person gives a device: one line, without spaces at the ends, at most 40 characters.
+enum DeviceLabel {
+    static let longest = 40
+    static let problem = "Give it a name of 1 to \(longest) characters."
+    static func tidy(_ typed: String) -> String? {
+        let one = typed.components(separatedBy:.newlines).joined(separator:" ").trimmingCharacters(in:.whitespaces)
+        return one.isEmpty || one.count > longest ? nil : one
+    }
 }
 
 // Before Delete the iCloud Copy: what still needs it. It may be erased only when nothing does.
@@ -89,7 +100,7 @@ struct Erased: Equatable, Sendable {
     // In plain words, for the page that shows it
     var words: String {
         func count(_ n: Int,_ one: String,_ many: String) -> String? { n == 0 ? nil : n == 1 ? "1 \(one)" : "\(n) \(many)" }
-        let parts = [count(devices,"device file","device files"),count(copies,"daily copy","daily copies"),count(pictures,"picture or file","pictures and files"),
+        let parts = [count(devices,"device file","device files"),count(copies,"daily backup","daily backups"),count(pictures,"picture or file","pictures and files"),
                      count(folders,"Set Aside folder","Set Aside folders"),count(others,"other file","other files")].compactMap { $0 }
         var said = parts.isEmpty ? "There was nothing in iCloud to erase." : "Erased from iCloud: "+(parts.count == 1 ? parts[0] : parts.dropLast().joined(separator:", ")+" and "+parts.last!)+"."
         if keys > 0 { said += keys == 1 ? " The Recovery Key was removed from iCloud Keychain." : " \(keys) Recovery Keys were removed from iCloud Keychain." }
@@ -132,10 +143,11 @@ extension VaultSession {
     func notePasswordSaved() async throws {}
     func isBackupPassword(_ password: String) async throws -> Bool { false }
     func devices() async -> [KnownDevice] { [] }
+    func rename(_ name: String) async throws { throw Problem("iCloud is not available here.") }
     func remove(device: UUID) async throws {}
     func copies() async -> [DailyCopy] { [] }
     func items(in copy: DailyCopy) async throws -> [Item] { [] }
-    func bring(_ item: UUID,from copy: DailyCopy) async throws -> Brought { throw Problem("This copy cannot be opened.") }
+    func bring(_ item: UUID,from copy: DailyCopy) async throws -> Brought { throw Problem("This backup cannot be opened.") }
     // Delete the iCloud Copy, see "Deleting the iCloud copy" in Design/PHOTOS.md. The check looks at iCloud once more first.
     func eraseCheck() async -> EraseCheck { EraseCheck(problem:"iCloud is not available here.") }
     // Checks again, turns iCloud off here as Turn Off does, then erases everything in iCloud and, once nothing is left there, the
@@ -156,6 +168,6 @@ struct NoCloud: CloudService {
 }
 
 extension VaultBody {
-    // What a device calls itself, such as "iPad". Every device writes its own name once. nil: it never said so.
-    func deviceName(_ id: UUID) -> String? { names[id] }
+    // What a device calls itself, such as "iPad", or the name the person gave it. nil: it never said so.
+    func deviceName(_ id: UUID) -> String? { labels[id]?.name ?? names[id] }
 }

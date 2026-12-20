@@ -163,6 +163,21 @@ enum MacTests { @MainActor static func run() async {
         o.watch.otherAppInFront(); o.watch.back()
         try expect(o.model.uncovered == nil,"shown again by itself")
     }
+    // Touch ID's dialog can put the app behind it, and then the Mac's watch covers it as for any other app in front.
+    await test("T-507 on the Mac, with Touch ID's dialog in front of the app in every order, a PIN is shown after the yes, and turning the Access PIN off asks first") {
+        for order in ["first","late","slow","after"] {
+            let o = await Offscreen(.every,pin:true); defer { o.close(); DemoFaceSheet.steps = nil; DemoFaceSheet.moved = nil }
+            DemoFaceSheet.steps = DemoFaceSheet.steps(order)
+            DemoFaceSheet.moved = { [weak o] scene in if scene == .active { o?.watch.back() } else { o?.watch.otherAppInFront() } }
+            guard let card = o.model.item(Demo.harbor.id) else { throw Failed(message:"no card") }
+            o.model.path = [card.id]; await o.model.reveal(.pin,of:card)
+            if order == "after" { try await Task.sleep(for:.seconds(0.8)) }
+            try expect(o.model.isRevealed(.pin,of:card.id) && !o.model.showsCover,"\(order): not shown after the yes")
+            o.model.openPin(); await o.until("the PIN is on") { o.model.pin.state.isOn }
+            await o.model.turnOffPin()
+            try expect(o.model.pin.state == .off && o.model.banner?.text == "The Access PIN is turned off.","\(order): not turned off: \(o.model.pin.state)")
+        }
+    }
     await test("T-38 the Mac asks for Touch ID by its name, and a problem is said in the words of a Mac") {
         Device.now = .mac
         try expect(DeviceCheck.unlockName(.touchID) == "Touch ID" && DeviceCheck.unlockName(.none) == "Touch ID","another name")

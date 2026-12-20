@@ -8,7 +8,7 @@ Each of these scripts finds Xcode in `/Applications/Xcode.app`, or the one that 
 
 ### The logic: `bash test.sh`
 
-Compiles everything in `Core/` with the tests in `Tests/` into one program and runs it on the Mac, without a phone or a simulator. More than 300 tests cover the vault file and saving, pictures and their sealing, files and their sealing in pieces, cleaning and cutting pictures, the scan frame and pages made into a PDF, reading cards, licenses, passports, checks, registrations, insurance and membership cards, the PIN and the Social Security number, Share Entry, search and pills, copying, the Trash and Delete for Good, iCloud and how devices combine their changes, conflicts, daily copies, export and import, locking, the face check, and the vault of the first test build.
+Compiles everything in `Core/` with the tests in `Tests/` into one program and runs it on the Mac, without a phone or a simulator. More than 300 tests cover the vault file and saving, pictures and their sealing, files and their sealing in pieces, cleaning and cutting pictures, the scan frame and pages made into a PDF, reading cards, licenses, passports, checks, registrations, insurance and membership cards, the PIN and the Social Security number, Share Entry, search and pills, copying, the Trash and Delete for Good, iCloud and how devices combine their changes, conflicts, daily backups, export and import, locking, the face check, and the vault of the first test build.
 
 - Every test name starts with a number, such as `T-65`. `bash test.sh T-65` runs only the tests with that number and fails when there are none.
 - The program runs in a scratch home folder of its own. Settings are kept in memory. No test reaches the real home folder, Keychain, iCloud, clipboard or network, and two tests (`T-16`) check exactly that, down to the bytes of the test program.
@@ -90,7 +90,7 @@ No simulator or virtual Mac has these. Check them on a signed build before a rel
 
 **Copying and sharing**
 
-9. Copy a number, and the Recovery Key from Settings, on the iPhone and paste it on a nearby Mac within 20 seconds, then the other way round. After 30 seconds nothing is left to paste on the device that copied. **Show Recovery Key**, its **Copy** and **Export** each ask Face ID or Touch ID first, every time; cancel once and nothing is shown, copied or exported.
+9. Copy a number, and the Recovery Key from Settings, on the iPhone and paste it on a nearby Mac within 20 seconds, then the other way round. After 30 seconds nothing is left to paste on the device that copied. **Show Recovery Key**, its **Copy** and **Export** each ask Face ID or Touch ID first, every time; cancel once and nothing is shown, copied or exported. On an iPhone with the Dynamic Island, after **Show Recovery Key**, after **Change Recovery Key** and its **Copy**, and after touching the PIN of a card or the number of an invented Social Security card: the key or the number is in view as soon as Face ID's sheet is gone, the copied key pastes on a nearby Mac, and the words say "Copied". The logic tests (`T-500` to `T-507`) play the sheet in each order a device may use, the app back up to seconds after the answer; only a real device shows the order it uses.
 10. Share a picture to Messages and to Mail. In the share sheet choose **Copy** and paste on the Mac, then try again after 30 seconds.
 11. Look for TouchSafe in Apple's Passwords app on the iPhone and the Mac. The Recovery Key is not readable there. Its Keychain item is called TouchSafe recovery key.
 
@@ -113,7 +113,7 @@ The logic tests (`T-182` to `T-189`) use a chip in memory in place of the Secure
 18. Cover the camera or use a finger that is not set up until Face ID or Touch ID locks itself. The Access PIN still opens.
 19. On a Mac with its lid closed and no Touch ID keyboard, the Access PIN opens.
 20. Add another face (step 4): the door asks for the Recovery Key and offers **Use Access PIN** beside it. The right PIN opens, and the new face opens by itself from then on. Remove the extra face afterward.
-21. Turn the PIN off in Settings, then remove the device passcode and set it again: a PIN set before that no longer opens anything.
+21. Turn the PIN off in Settings: Face ID or Touch ID is asked first, and **Cancel** leaves it on. Then remove the device passcode and set it again: a PIN set before that no longer opens anything.
 
 **The PIN and the Social Security number**
 

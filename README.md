@@ -241,13 +241,13 @@ To open or share a file, TouchSafe has to hand Apple's viewer or the other app a
 
 Open the Trash from the bottom of the list. Each item says how many of its 30 days are left. Touch one to read it, then **Put Back** or **Delete for Good**. **Empty the Trash** erases all of them, after asking. After 30 days an item is gone for good, the next time TouchSafe is opened. The Trash has nothing to do with the Trash of your Mac. With iCloud on, your devices share it: delete on the iPhone, put back on the Mac.
 
-**What "for good" means.** **Delete for Good** asks once and names what will go. Then the words of the item and the keys of its pictures leave this device, TouchSafe takes the item out of this device's daily copies, and the picture files are erased here and in iCloud. If TouchSafe ends halfway, the next unlock finishes it. Copies can still be in these places:
+**What "for good" means.** **Delete for Good** asks once and names what will go. Then the words of the item and the keys of its pictures leave this device, TouchSafe takes the item out of this device's daily backups, and the picture files are erased here and in iCloud. If TouchSafe ends halfway, the next unlock finishes it. Copies can still be in these places:
 
 | Place | Until when |
 | --- | --- |
 | Your other devices | TouchSafe is opened there, and they do the same |
 | A device with iCloud turned off | You delete it there too |
-| The daily copies of your other devices | Those devices are opened and take it out |
+| The daily backups of your other devices | Those devices are opened and take it out |
 | Files you exported | You delete them. The question says so |
 | A picture you shared, saved as a file, or still have in your photo library | You delete it there |
 
@@ -270,8 +270,8 @@ The Recovery Key opens your items on a new device and after Face ID or Touch ID 
 2. TouchSafe looks in iCloud by itself. When it finds your items and the Recovery Key has arrived through iCloud Keychain, one touch on **Connect** is enough. Otherwise type the Recovery Key once. Your other device shows it in **Settings → Recovery Key**.
 
 <p>
-<img src="docs/screenshots/mac-icloud.png" width="420" alt="Settings on the Mac: Look, Unlock with the Access PIN, and iCloud is on with the last change from another device, Recovery Key not saved yet, Devices and Daily Copies">
-<img src="docs/screenshots/mac-devices.png" width="420" alt="Devices: this Mac, an iPad last used Dec 17, and another Mac, each with Remove">
+<img src="docs/screenshots/mac-icloud.png" width="420" alt="Settings on the Mac: Look, Unlock with the Access PIN, and iCloud is on with the last change from another device, Recovery Key not saved yet, Devices and Daily Backups">
+<img src="docs/screenshots/mac-devices.png" width="420" alt="Devices: this Mac with Rename and a line that turning iCloud off stops its syncing, then an iPad last used Dec 18 and another Mac, each with Remove">
 </p>
 
 **Good to know**
@@ -281,8 +281,8 @@ The Recovery Key opens your items on a new device and after Face ID or Touch ID 
 - Every device keeps its own copy of everything, pictures included, and opens without a connection. Trouble with iCloud never keeps TouchSafe from opening or saving.
 - Text arrives first and pictures right behind. Each picture is uploaded once, whatever you change later.
 - Settings shows when a change from another device last arrived, and says **Not sent to iCloud yet** while a change made here is still on its way.
-- **Devices** lists every device, with when it was last used. **Remove** one that you no longer use, such as a phone you sold. TouchSafe asks first when it was used in the last 30 days.
-- **Daily Copies** keeps one copy for each day with changes, the newest 30 of each device. Open one to take an item back. They hold the text, and they name the pictures, which stay in iCloud as long as a copy needs them.
+- **Devices** lists every device, with when it was last used. **Rename** gives this device a name of your own, such as Kitchen iPad, and your other devices show it once its file reaches them. **Remove** takes away one that you no longer use, such as a phone you sold: TouchSafe asks for Face ID or Touch ID first, then says when it was last used and what happens, and asks once more. A removed device stops syncing, and its file and daily backups go from iCloud. If TouchSafe is opened on it again, it erases everything TouchSafe keeps there (items, pictures, files and its Access PIN) and starts as new, so it can be connected again with the Recovery Key. It does so only when nothing is lost by it: if it holds a change that never reached the device that removed it, or a picture that is not in iCloud, it keeps everything and joins again as a new device. This device is not offered for removal; to stop syncing it, turn iCloud off.
+- **Daily Backups** keeps one backup for each day with changes, the newest 30 of each device. Open one to take an item back. They hold the text, and they name the pictures, which stay in iCloud as long as a backup needs them.
 - **Turn Off iCloud** stops sending and receiving on this device, and offers two choices. **Keep the iCloud Copy** leaves what is in iCloud for your other devices. **Delete the iCloud Copy** erases it, see [below](#delete-the-icloud-copy). Either way your items stay here.
 - If you sign in with another Apple Account, TouchSafe reads, sends and erases nothing in either iCloud until you decide.
 - If two devices each made a Recovery Key before they found each other, Settings offers **Connect Your Other Device**. They then share the older key, and nothing is lost.
@@ -296,7 +296,7 @@ The Recovery Key opens your items on a new device and after Face ID or Touch ID 
 | The pictures and files on each device | Each picture and each file as its own file | Its own key, which is in the vault |
 | This device's file in iCloud | What this device knows: items, picture and file keys, the Trash, and the name of the device | The Recovery Key |
 | The pictures and files in iCloud | The same sealed bytes as on the device | Their own keys |
-| Daily copies in iCloud | One small copy for each day with changes, the newest 30, without the Trash and without pictures | The Recovery Key |
+| Daily backups in iCloud | One small backup for each day with changes, the newest 30, without the Trash and without pictures | The Recovery Key |
 
 ### Change the Recovery Key
 
@@ -310,7 +310,7 @@ A connected device can make a new Recovery Key at any time, for example when som
 1. **The warning.** A new key is made, the old one stops working at once, and a device that was off for a long time will ask for the new key, so save it before you close the page. Choose **Change Key** or **Cancel**.
 2. **Face ID or Touch ID.** Without it nothing changes.
 3. **The new key** is shown at once, and Settings says **Not saved yet** until you choose **Saved**. Write it down or put it in a password manager.
-4. **iCloud is sealed again.** The same visit to iCloud seals this device's file and its daily copies with the new key. Each is written as a new file, read back, and only then put in the place of the old one, so an interruption leaves the old file or the new one. The old key is forgotten only when all of this device's files are sealed with the new key and no other device's file in iCloud is still locked with the old one.
+4. **iCloud is sealed again.** The same visit to iCloud seals this device's file and its daily backups with the new key. Each is written as a new file, read back, and only then put in the place of the old one, so an interruption leaves the old file or the new one. The old key is forgotten only when all of this device's files are sealed with the new key and no other device's file in iCloud is still locked with the old one.
 
 Pictures and files are not written again: each has its own key, which is kept inside the vault and inside the files that the Recovery Key seals. Exported backups keep their File Password, and each device keeps its Access PIN. None of them changes.
 
@@ -335,7 +335,7 @@ The folder that was set aside is never read as anybody's iCloud again, never cha
 TouchSafe can remove everything it keeps in your iCloud by itself, because iOS has no reliable place to do it for an app's hidden container.
 
 1. On the device you keep, open **Settings → Turn Off iCloud** and choose **Delete the iCloud Copy**.
-2. **The page** says what happens: everything TouchSafe keeps in iCloud is erased, the files of your devices, the daily copies, all pictures and files, and any **Set Aside** folders. Your items stay on this device. Your other devices keep their own items, but stop syncing.
+2. **The page** says what happens: everything TouchSafe keeps in iCloud is erased, the files of your devices, the daily backups, all pictures and files, and any **Set Aside** folders. Your items stay on this device. Your other devices keep their own items, but stop syncing.
 3. **Only when no other device uses iCloud.** A device counts until it turned iCloud off itself (**Turn Off iCloud**, **Keep the iCloud Copy**, which tells the others) or was removed. The page lists each device that still counts: turn iCloud off there first, or **Remove** it here, with the usual question. It also waits for pictures and files of your items that have not arrived on this device yet, since iCloud may have the only other copy. Until then **Delete** stays unavailable. **Check Again** looks once more.
 4. **Delete**, then **Face ID or Touch ID**. Without it nothing changes.
 5. This device turns iCloud off first, as **Turn Off iCloud** does. Then everything in iCloud is erased, the device files first and the pictures last, and then the Recovery Key in iCloud Keychain. The page says how much was erased.
@@ -376,7 +376,7 @@ Touch the gear at the top of the list.
 | --- | --- |
 | **Look** | Match System, Light or Dark |
 | **Unlock** | **Access PIN**: set one, change it or turn it off |
-| **iCloud** | **Use iCloud** while it is off. Once it is on: whether everything was sent, when a change last arrived, **Recovery Key** (with **Change Recovery Key**), **Devices**, **Daily Copies** and **Turn Off iCloud** (keep or delete the iCloud copy) |
+| **iCloud** | **Use iCloud** while it is off. Once it is on: whether everything was sent, when a change last arrived, **Recovery Key** (with **Change Recovery Key**), **Devices**, **Daily Backups** and **Turn Off iCloud** (keep or delete the iCloud copy) |
 | **Backup** | **Export** one encrypted file with everything, and **Import** one |
 | **Text** | On the Mac, the size of all text in TouchSafe |
 | **Updates** | Only in a released copy of the Mac app, see [Updates](#updates). **Check for updates automatically**: on at first, looks on GitHub about once a day; with it off, TouchSafe looks only when you ask. **Install updates automatically**: off at first, installs a new version while you are away from your Mac, and needs the switch above. **Check Now** looks right away |
@@ -396,7 +396,7 @@ While TouchSafe is unlocked, the pictures of your items are in plain view, in th
 
 An Access PIN is a second way in that you choose yourself, for the moments when Face ID or Touch ID does not recognize you or cannot be used, such as with a mask, in bright sun, with a wet finger, or on a Mac whose lid is closed. It is optional.
 
-- **Set it** when TouchSafe offers it after **Get Started**, or at any time in **Settings → Access PIN**. It has at least 6 digits, and you may choose more. TouchSafe asks for Face ID or Touch ID once more before it keeps a new PIN. The same page changes it or turns it off.
+- **Set it** when TouchSafe offers it after **Get Started**, or at any time in **Settings → Access PIN**. It has at least 6 digits, and you may choose more. TouchSafe asks for Face ID or Touch ID once more before it keeps a new PIN. The same page changes it, or turns it off after Face ID or Touch ID.
 - **Use it** on the locked screen: when Face ID or Touch ID did not open TouchSafe, choose **Use Access PIN**. Face ID or Touch ID stays the first way in.
 - **Tries are limited.** After 5 wrong tries TouchSafe makes you wait 1 minute, then 5, 15 and 60 minutes. After 10 wrong tries the PIN is turned off until Face ID or Touch ID opens TouchSafe again. When the faces or fingers on the device changed, typing your Recovery Key opens it too. Any opening starts the count again. Deleting and reinstalling the app does not reset it.
 - **It is not your iPhone passcode, and must not be.** Anyone who has watched you unlock your phone knows the passcode. That is why the passcode never opens TouchSafe, and why the Access PIN has to be a number of its own.
@@ -547,7 +547,7 @@ GitHub runs the logic tests, the rule checks and the Mac tests for every pull re
 * **Pictures.** Each picture is its own file, sealed with AES-256-GCM under a random key of its own that is kept inside the vault. Its header and ID are sealed with it, so a picture moved into the place of another does not open. A picture is written once and never changed. No picture is ever written unencrypted by TouchSafe: no thumbnail, cache or temporary file. Small versions for the list live in memory only and are dropped at every lock.
 * **Files on the device.** The vault folder is for your user alone and left out of device backups. A save writes a new file and replaces the old one in one step, so a crash leaves the last saved vault readable. A vault that cannot be opened is set aside, never deleted.
 * **The Access PIN.** A second private key in the Secure Enclave (`.privateKeyUsage` with `.applicationPassword`, only while the device has a passcode) works only with the PIN, which TouchSafe hands to the chip through LAContext without asking anybody. The vault key is sealed to that key with a P-256 key agreement, HKDF-SHA256 and AES-256-GCM, and bound to this vault. Only the sealed key and the handle of the chip's key are kept, in this device's own Keychain, never the PIN or its length. So every guess has to go through this device's chip: a copied vault file or a copy of the Keychain cannot be guessed on another computer. The app counts each try in the Keychain before the chip sees it, and that count is what limits the tries. After the faces or fingers changed, a right PIN opens as the Recovery Key does and trusts the new ones for this vault only, never for taking the Recovery Key from iCloud Keychain untyped. Without iCloud the hour of waiting holds for the PIN too. Turning the PIN off erases its key.
-* **iCloud.** Each device writes only its own file and reads the others. Those files and the daily copies are encrypted with AES-256-GCM, with a key made from the Recovery Key by PBKDF2-HMAC-SHA256 with 1,200,000 rounds and a random salt. The Recovery Key reaches your other devices through iCloud Keychain, which Apple encrypts end to end, and only an app signed by the same developer can read it there. A new Recovery Key can replace it at any time: the files are sealed again one by one, each as a new file that is read back before it takes the old one's place. A Start Over sets what is in iCloud aside, unopened and unchanged, and begins again with a new key. Changes from several devices are combined with counters, never with clocks. Only a person's deletion erases a picture in iCloud: **Delete for Good** at once, any other deletion once every known device has heard of it and its 30 days are over everywhere.
+* **iCloud.** Each device writes only its own file and reads the others. Those files and the daily backups are encrypted with AES-256-GCM, with a key made from the Recovery Key by PBKDF2-HMAC-SHA256 with 1,200,000 rounds and a random salt. The Recovery Key reaches your other devices through iCloud Keychain, which Apple encrypts end to end, and only an app signed by the same developer can read it there. A new Recovery Key can replace it at any time: the files are sealed again one by one, each as a new file that is read back before it takes the old one's place. A Start Over sets what is in iCloud aside, unopened and unchanged, and begins again with a new key. Changes from several devices are combined with counters, never with clocks. Only a person's deletion erases a picture in iCloud: **Delete for Good** at once, any other deletion once every known device has heard of it and its 30 days are over everywhere.
 * **Exported files** are sealed the same way with their own File Password and salt. The file is written to a waiting name, read back and checked before it gets its name. An import checks the whole file before it changes anything.
 * **Shared entries** are sealed with AES-256-GCM under a random 256-bit key that is made for that one file and used for nothing else, with the header and the share's ID bound to it. No password and no key derivation: the key is random, and it is never in the file. It reaches the other device only as the QR code on the sender's screen, together with the share's ID and nothing about the sender or the item, and it is dropped at **Done** and at every lock. Each picture and file inside is sealed under a key of its own, as in the vault, a file in pieces of 1 MiB. The receiving device checks every part before it shows anything, adds the item under new IDs, and keeps the IDs of the shares it accepted in the vault, which iCloud carries to its other devices.
 * **The clipboard.** A copied value carries the marks that ask clipboard managers not to record it, may reach your nearby devices through Universal Clipboard, and is cleared after 30 seconds on the device that copied it, unless something else was copied since.
@@ -571,9 +571,10 @@ Signed copies are made by Rapid Crush, Inc. (Apple team J946N9KNJQ): the Mac dis
 - **No test can prove what only a real device does.** Face ID and Touch ID themselves, the Secure Enclave on an iPhone, the camera, Universal Clipboard, iCloud between real devices, and whether iOS leaves a file behind for some share targets are checked by hand on real devices. The steps are in [TESTING.md](TESTING.md).
 - **Universal Clipboard is up to the system.** TouchSafe clears a copy on the device that copied it. How long a nearby device keeps what it received is up to that device.
 - **Pictures are in plain view while TouchSafe is unlocked.** A card's picture can show its full number. Only the typed number and codes stay covered until Show.
-- **The text of an item has no history.** An edit replaces it. Earlier text is in a daily copy, if one was made that day.
+- **The text of an item has no history.** An edit replaces it. Earlier text is in a daily backup, if one was made that day.
 - **A device that stays off holds deleted pictures in iCloud.** Their keys are gone, so nobody can open them, but they take up space until that device is opened or removed in Settings. **Delete for Good** does not wait for it.
 - **A device removed in Settings while it is still used** can lose a picture that was deleted elsewhere more than 30 days before and that it never downloaded. Settings asks before it removes a device that was used recently.
+- **A removed device that erases itself** can take the only good copy of a picture whose copy in iCloud was damaged without any device having noticed. A damage that a device found and reported keeps the removed device from erasing itself.
 - **A restored older vault** does not know what was done on that device after the copy was made. A picture that was put back there in that time can be lost if another device deleted it for good.
 - **One device with its clock set a month ahead** empties its own Trash early. Other devices are not affected.
 - **A picture that was never sent before its only device was lost is gone.** Turn on iCloud or export a backup.

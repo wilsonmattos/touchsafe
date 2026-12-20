@@ -26,6 +26,7 @@ struct FileAnchor: UIViewControllerRepresentable {
             guard keeper.file == file else { return }
             guard place.view.window != nil else { model.closeFile(); return }
             let viewer = QLPreviewController()
+            viewer.modalPresentationStyle = .fullScreen        // as every other screen: nothing of the page behind shows
             viewer.dataSource = keeper
             viewer.delegate = keeper
             keeper.closed = { [weak model] in if model?.opened == file { model?.closeFile() } }

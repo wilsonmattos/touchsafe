@@ -132,7 +132,7 @@ enum KindTests { @MainActor static func run() async {
         do { try await device.service.confirm(Ask.showPIN.text); throw Failed(message:"a refusal counts as yes") } catch let problem as LockProblem { try expect(problem == .canceled,"\(problem)") }
     }
     await test("T-460 every reason given to Face ID or Touch ID is a short verb phrase that completes \"TouchSafe is trying to ...\" on the Mac, in lowercase, and begins with a capital on an iPhone or iPad") {
-        let verbs: Set<String> = ["open","set","show","copy","share","start","change","delete","export"]
+        let verbs: Set<String> = ["open","set","show","copy","share","start","change","delete","export","remove","turn"]
         for ask in Ask.allCases {
             let phrase = ask.phrase, first = phrase.split(separator:" ").first.map(String.init) ?? ""
             try expect(verbs.contains(first),"\"\(phrase)\" does not begin with a verb")

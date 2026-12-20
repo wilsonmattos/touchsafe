@@ -624,6 +624,10 @@ struct Banner: Equatable, Sendable {
     @ObservationIgnored let services: Services
     @ObservationIgnored let phone: PhoneActions
     @ObservationIgnored var now: () -> Date = { Date() }    // tests set their own clock
+    // Face ID's sheet sends the app to inactive while it asks, and the system names no order: the answer may come before
+    // the app is in front again, up to seconds before it, or before the app even hears that the sheet is up. See Protected.swift.
+    @ObservationIgnored var sheetPatience: Duration = .seconds(10)     // how long a yes waits for the app to be in front again
+    @ObservationIgnored private var sheetGrace: ContinuousClock.Instant?    // until then a cover is the sheet of the last yes
     @ObservationIgnored private var policy = LockPolicy()
     @ObservationIgnored private(set) var session: (any VaultSession)?
     @ObservationIgnored private(set) var visit = 0          // goes up at every lock
@@ -675,7 +679,22 @@ struct Banner: Equatable, Sendable {
     private func coverChanged() {
         let hidden = covered || recorded
         form?.scan?.cover(hidden)
-        if hidden { coverAll(); form?.open = nil; form?.checking = nil } else if let form = form { askNext(form) }
+        // The sheet of a question that was just answered can come after its answer. It hides what the yes showed and
+        // leaves it, as the cover of the question itself does. Any other cover, a recording and a lock take it away.
+        if hidden { if recorded || !sheetOwnsCover { coverAll(); form?.open = nil; form?.checking = nil } }
+        else if let form = form { askNext(form) }
+    }
+    private var sheetOwnsCover: Bool { sheetGrace.map { ContinuousClock.now < $0 } ?? false }
+    // After a yes of Face ID or Touch ID: waits while the question's sheet keeps the app inactive, for as long as
+    // sheetPatience, because iPhones with the Dynamic Island bring the app back 2.5 seconds after the answer on average
+    // since iOS 18.4. A cover that comes within a second after is the same sheet's. false: locked, recorded, or still not
+    // in front, and then nothing that was asked for is done.
+    func inFront(after turn: Int) async -> Bool {
+        let end = ContinuousClock.now+sheetPatience
+        while covered, turn == visit, ContinuousClock.now < end { try? await Task.sleep(for:.milliseconds(50)) }
+        guard turn == visit, isOpen, !showsCover else { return false }
+        sheetGrace = ContinuousClock.now.advanced(by:.seconds(1))
+        return true
     }
     func touched() { policy.touched(now()) }
     func tick() { if !covered { follow(policy.check(now(),isOpen:isOpen)); watchCloud(); tickPin() } }        // every few seconds while in front
@@ -687,6 +706,8 @@ struct Banner: Equatable, Sendable {
         }
     }
     private var closed: Phase { services.vault.exists ? .locked(nil) : .welcome(nil) }
+    // After the vault went away behind a closed door, as after a removed device erased itself.
+    func refreshClosed() { switch phase { case .locked, .welcome: phase = closed; default: break } }
 
     // The lock screen: what went wrong, and the one button that helps.
     var problem: LockProblem? {
@@ -704,6 +725,7 @@ struct Banner: Equatable, Sendable {
     var mayStartAgain: Bool { if case .locked(let p?) = phase { return p.mayStartAgain } else { return false } }
     var problemWords: (title: String,text: String)? {
         if case .welcome(.notNow) = phase { return ("TouchSafe could not be set up","Nothing was saved. Try again.") }
+        if case .welcome(nil) = phase, Remembered.removedHere { return ("This \(Device.name) was removed","It was removed from TouchSafe on another device, so everything TouchSafe kept here was erased. Set it up as new, and connect it to iCloud again to get your items back.") }
         if problem == .newFace, offersPin, let words = problem?.words(unlockName) { return (words.title,"Enter your Recovery Key or your Access PIN once. Then \(unlockName) opens your items again.") }
         return problem?.words(unlockName)
     }
@@ -741,7 +763,7 @@ struct Banner: Equatable, Sendable {
         phase = .open
         pin.opened()
         policy.touched(now())
-        if made { offerPin() }      // once, when the vault is made, and before iCloud is offered
+        if made { Remembered.removedHere = false; offerPin() }      // once, when the vault is made, and before iCloud is offered
         beginCloud()
     }
     // The Access PIN on the door, after Face ID or Touch ID did not open it, and in place of the Recovery Key after the faces changed.
@@ -800,6 +822,7 @@ struct Banner: Equatable, Sendable {
     }
     func lock() {
         visit += 1
+        sheetGrace = nil
         gate = nil
         endCloud(session)
         session = nil

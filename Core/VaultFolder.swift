@@ -55,6 +55,7 @@ struct VaultFolder: Sendable {
     func vaultBytes() throws -> Data? { has(vault) ? try readLimited(vault) : nil }
 
     func prepare() throws {
+        eraseLeftovers()
         // Both folders for the owner alone, also one that an earlier build made with the usual rights. Created one
         // after the other because only the last folder of a path gets the attributes.
         for folder in [url,photos] {
@@ -123,6 +124,23 @@ struct VaultFolder: Sendable {
         func old() -> URL { url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent+".old-\(time)",isDirectory:true) }
         while has(old()) { time += 1 }
         try files.moveItem(at:url,to:old())
+    }
+
+    // A removed device: the folder leaves its place in one step, then it is erased, with every vault that was set aside beside it.
+    // Never while a save holds the lock.
+    func erasingAll(_ time: Int) throws {
+        if has(url) {
+            let gone = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent+".erasing-\(time)-\(UUID().uuidString.prefix(8))",isDirectory:true)
+            try locked { try files.moveItem(at:url,to:gone) }
+        }
+        eraseLeftovers(setAside:true)
+    }
+    // What an erase left behind when the app ended in the middle. Vaults that were set aside stay, except at an erase.
+    func eraseLeftovers(setAside: Bool = false) {
+        let parent = url.deletingLastPathComponent(), name = url.lastPathComponent
+        for each in (try? files.contentsOfDirectory(atPath:parent.path)) ?? [] where each.hasPrefix(name+".erasing-") || setAside && each.hasPrefix(name+".old-") {
+            try? files.removeItem(at:parent.appendingPathComponent(each,isDirectory:true))
+        }
     }
 
     // On the disk when this returns, and as it was given. The vault must not name a photo that a power cut takes.

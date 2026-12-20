@@ -5,6 +5,7 @@ import Foundation
 struct NoteKeeper: Sendable {
     var read: @Sendable () throws -> KeychainNote?
     var write: @Sendable (KeychainNote) throws -> Void
+    var remove: @Sendable () throws -> Void = {}        // a removed device erases itself, see DeviceVaultService.eraseHere
     static let none = NoteKeeper(read:{ nil },write:{ _ in })
 }
 

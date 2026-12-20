@@ -77,6 +77,7 @@ extension VaultBody {
     // Whether everything in that file is in this vault.
     func knows(_ news: News) -> Bool {
         seen.covers(news.body.seen) && good.isSuperset(of:news.body.good) && accepted.isSuperset(of:news.body.accepted) && away.isSuperset(of:news.body.away) && Set(strange).isSuperset(of:news.body.strange)
+            && Set(removals).isSuperset(of:news.body.removals) && news.body.labels.allSatisfy { id,label in labels[id].map { $0.newer(label) == $0 } ?? false }
     }
     // Whether this device's own file may be written over. A file that nobody can read does not know
     // more, as long as this vault is not an older one.
@@ -109,11 +110,51 @@ extension VaultBody {
         if let remembered { next.own.earlier.formUnion(remembered.earlier.union([remembered.device])) }
         next.own.earlier.remove(name)
         next.away.formUnion(next.own.earlier)
+        // The name the person gave this device goes with it.
+        if name != device, let label = labels[device] { next.labels[name] = GivenName(name:label.name,count:1); next.names[name] = label.name }
         next.device = name
         return next
     }
-    // A person removed this device in Settings. Its file and its daily copies go with it.
-    func removing(_ name: UUID) -> VaultBody { var next = self; next.away.insert(name); return next }
+    // A person removed that device in Settings. Its file and its daily copies go with it, and nobody waits for it from then on.
+    // It is a change of this device, with a mark of its own, so that it says what this device knew at that moment.
+    func removing(_ name: UUID) -> VaultBody {
+        var next = self
+        next.away.insert(name)
+        let pen = Pen(self)         // a new mark, as for any change
+        next.seen = pen.seen
+        next.removals = Self.joined(removals,[Removal(device:name,mark:pen.mark,seen:pen.seen)])
+        return next
+    }
+    // Whether this device was removed in Settings and erases everything it keeps, to start as new. Only when nothing is lost
+    // by it: the device that removed it knew every change that this vault knows, made here or anywhere, and every picture
+    // and file that this device has is in iCloud's complete list, sent and not found damaged by anybody, so the last
+    // picture stays there until every known device can spare it. Otherwise it takes a new name and joins again, as a
+    // device that was never removed, and sends what only it has. A device that removed another one, which the removal of
+    // this one did not know of, made a change that the remover did not know, so two devices that removed each other keep
+    // everything. This is asked on this vault before it combines with the files that the visit read, and `removals` are
+    // those that the visit knows of. A removed earlier name of this device is no removal of this device.
+    func erasesItself(_ sight: Sight,_ remembered: KeychainNote?,here: Set<UUID>) -> Bool {
+        guard sight.complete, removedHere(sight,remembered) else { return false }
+        let pictures = held.subtracting(good).intersection(here)
+        let damaged = sight.news.reduce(into:own.damaged) { $0.formUnion($1.damaged) }
+        return own.unsent.isDisjoint(with:pictures) && pictures.isSubset(of:sight.photos) && damaged.isDisjoint(with:pictures)
+    }
+    // The first half of that: a removal of this device by another one that knew everything this vault knows. Until iCloud's
+    // list is complete, such a device writes nothing, so that it neither erases itself nor takes a new name too early.
+    func removedHere(_ sight: Sight,_ remembered: KeychainNote?) -> Bool {
+        guard belongs(to:sight.account) else { return false }
+        let names = Set([device]+(remembered.map { [$0.device] } ?? []))
+        let ours = mine.union(remembered.map { $0.earlier.union([$0.device]) } ?? [])
+        let removals = sight.news.reduce(self.removals) { Self.joined($0,$1.body.removals) }
+        return removals.contains { names.contains($0.device) && !ours.contains($0.mark.device) && $0.seen.covers(seen) }
+    }
+    // The name this device gives itself in Settings, Devices. It reaches the others with its file.
+    func labeled(_ name: String) -> VaultBody {
+        var next = self
+        next.labels[device] = GivenName(name:name,count:(labels[device]?.count ?? 0)+1)
+        next.names[device] = name
+        return next
+    }
     // Delete the iCloud Copy: the other devices that may still use this iCloud, as Settings lists them. A device does not
     // when it was removed, or when its own file, read just now, says that it turned iCloud off. A device without a file
     // here, or whose file is late, locked with another Recovery Key or from a newer version, still counts.

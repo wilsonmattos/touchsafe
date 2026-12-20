@@ -111,6 +111,26 @@ extension AppModel {
         EntryDesk.erase(file)
         if sent { entry.stage = .code; phone.feel(.done) } else { entry.key = nil; entry.stage = .choosing }
     }
+    // What the share panel's handler reports. The share is over only when it completed, or when no activity is named,
+    // which is the panel being closed. An activity that was opened and came back (completed is false, an activity is
+    // named) leaves the panel on the screen and the send as it is: the key stays.
+    func entryPanelReported(activity: Bool,completed: Bool,closePanel: (@escaping @MainActor () -> Void) -> Void) {
+        guard completed || !activity else { return }
+        entryPanelEnded(completed,closePanel:closePanel)
+    }
+    // Sent: the code comes when the panel is gone, so that the page under it does not change while it is up. Not sent:
+    // the panel is closed already, and the choice is back. `closePanel` gets a function to call once the panel has
+    // left; calling it more than once is harmless.
+    func entryPanelEnded(_ sent: Bool,closePanel: (@escaping @MainActor () -> Void) -> Void) {
+        guard case .handing = entry.stage else { return }
+        guard sent else { entryHanded(sent:false); return }
+        closePanel { [weak self] in self?.entryHanded(sent:true) }
+    }
+    // How the app lets a panel go that has reported the end. AirDrop reports when the person closes it, so it is
+    // usually on its way out already: it is waited for, never cut short. One that is still up slides down.
+    // Never without the slide.
+    enum PanelLeave: Equatable { case already, waitForIt, slideDown }
+    static func panelLeave(up: Bool,leaving: Bool) -> PanelLeave { leaving ? .waitForIt : up ? .slideDown : .already }
     // Done, Cancel, or Escape. Whatever the sender had is gone.
     func closeEntry() {
         guard !entry.isBusy || entry.sending != nil else { return }
