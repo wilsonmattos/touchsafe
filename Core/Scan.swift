@@ -48,10 +48,17 @@ enum ScanDesk {
         let window = ScanWindow(view:view,tall:tall,shape:shape), g = window.guide.insetBy(dx:-window.guide.width*0.06,dy:-window.guide.width*0.06)
         let frame = CGRect(x:g.minX,y:g.minY/tall,width:g.width,height:g.height/tall).intersection(PictureEdit.whole)
         let middle = CGPoint(x:window.guide.midX,y:window.guide.midY), all = CGRect(x:0,y:0,width:1,height:tall).insetBy(dx:0.002,dy:0.002)
-        let found = EdgeFinder.cards(in:image,near:window.guide,longest:1600).filter(\.isCertain).compactMap { card -> FoundCard? in
-            guard let part = shape.part(of:card.quad), part.inside(all) else { return nil }
-            var card = card; card.quad = part; return card
+        func fitting(_ longest: Int) -> [FoundCard] {
+            EdgeFinder.cards(in:image,near:window.guide,longest:longest).filter(\.isCertain).compactMap { card -> FoundCard? in
+                guard let part = shape.part(of:card.quad), part.inside(all) else { return nil }
+                var card = card; card.quad = part; return card
+            }
         }
+        // Large first, for the sharpest cut. When that finds no card, the size the looks of the camera were judged at: what
+        // the screen called good is not thrown away because Vision may answer otherwise for a larger picture of the same card.
+        // Then only one as large as a card that is not asked to come closer, so a box printed on a page is not taken for it.
+        let large = fitting(1600), least = max(window.guide.width,window.guide.height)*0.5
+        let found = large.isEmpty ? fitting(EdgeFinder.small).filter { $0.quad.long >= least } : large
         guard let best = found.min(by:{ CardQuad.far($0.quad.middle,middle) < CardQuad.far($1.quad.middle,middle) }) else {
             // Paper on a table of nearly its own color has no edge to find. Then what lay in the frame is the picture, never a dead end.
             guard shape.paper, let inFrame = image.cropping(to:CGRect(x:frame.minX*CGFloat(image.width),y:frame.minY*CGFloat(image.height),

@@ -675,6 +675,7 @@ enum CloudTests { @MainActor static func run() async {
         + [("longer",[.scene(.inactive),.wait(0.3),.answer,.wait(4.5),.scene(.active)])]
     func play(_ steps: [DemoFaceSheet.Step],_ gear: Gear,_ model: AppModel) { gear.questions.around = { await DemoFaceSheet.play(steps) { model.moved(to:$0) } } }
     await test("T-505 with Face ID's sheet in every order a device may use, Show Recovery Key shows the key after the yes, and it stays") {
+        DemoFaceSheet.pace = 0.2; defer { DemoFaceSheet.pace = 1 }     // the order counts here, T-502 plays the time as on a device
         for (name,steps) in orders {
             let gear = try Gear(try Sky()), model = try await keyPage(gear), key = await model.backupPassword()
             play(steps,gear,model); await model.showRecoveryKey()
@@ -684,6 +685,7 @@ enum CloudTests { @MainActor static func run() async {
         }
     }
     await test("T-506 with Face ID's sheet in every order, after Change Recovery Key the new key is shown, and Copy puts it on the clipboard for nearby devices") {
+        DemoFaceSheet.pace = 0.2; defer { DemoFaceSheet.pace = 1 }     // the order counts here, T-502 plays the time as on a device
         for (name,steps) in orders {
             let gear = try Gear(try Sky()), copies = Copies()
             var phone = PhoneActions(); phone.copy = { copies.texts.append($0); copies.reach.append($1) }
@@ -1012,7 +1014,7 @@ enum CloudTests { @MainActor static func run() async {
         UserDefaults.standard.set(true,forKey:"cloudOffered")
         let sky = try Sky(), old = try Gear(sky); try await old.open(); _ = try await old.visit.connect(secret); _ = try await old.visit.save(demoCard("Alder"),adding:[demoPhoto("alder")]); await old.sync()
         let gear = try Gear(sky); gear.refuses.on = true
-        let model = await app(gear), before = try files(sky)
+        let model = await app(gear), before = try files(sky); model.moved(to:.active)      // in front, as when somebody touches Start Over
         model.desk.page = .connect; model.desk.question = .startOver; await model.answerCloud()
         let (after,none) = (try files(sky),await model.backupPassword())
         try expect(model.desk.problem != nil && !model.desk.status.on && model.desk.page != .password && after == before && none == nil,"it went on without Face ID: \(model.desk.problem ?? "nothing said")")
@@ -1283,7 +1285,8 @@ enum CloudTests { @MainActor static func run() async {
         UserDefaults.standard.set(true,forKey:"cloudOffered")
         let sky = try Sky(), gear = try Gear(sky); try await gear.open(); _ = try await gear.visit.connect(secret); _ = try await gear.visit.save(demoCard("Alder"),adding:[demoPhoto("alder")]); await gear.sync()
         gear.refuses.on = true
-        let model = await app(gear); try await until("iCloud") { model.desk.status.on && !model.desk.status.unsent }
+        let model = await app(gear); model.moved(to:.active)        // in front, as when somebody touches Change
+        try await until("iCloud") { model.desk.status.on && !model.desk.status.unsent }
         let before = try files(sky)
         model.desk.page = .password; model.desk.question = .changeKey; await model.answerCloud(); try await Task.sleep(for:.milliseconds(100))
         let (after,password) = (try files(sky),await model.backupPassword())

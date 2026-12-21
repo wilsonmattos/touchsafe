@@ -40,9 +40,12 @@ private final class Sheeted: VaultService, @unchecked Sendable {
 private let orders: [(String,[DemoFaceSheet.Step])] = ["first","late","slow","after"].map { ($0,DemoFaceSheet.steps($0)!) }
     + [("longer",[.scene(.inactive),.wait(0.3),.answer,.wait(4.5),.scene(.active)])]
 private let settled: Duration = .seconds(5)            // longer than every order, so the sheet has done all it does
+// The order is what these prove, so they play it five times as fast. T-502 plays it at the pace of a device.
+private let quick = 0.2
 
 enum FaceSheetTests { @MainActor static func run() async {
     await test("T-500 with Face ID's sheet in every order a device may use, a card PIN is shown after the yes and stays for its ten seconds") {
+        DemoFaceSheet.pace = quick; defer { DemoFaceSheet.pace = 1 }
         for (name,steps) in orders {
             let (model,vault,_) = try await sheeted()
             guard let card = model.item(Demo.harbor.id) else { throw Failed(message:"no card") }
@@ -56,6 +59,7 @@ enum FaceSheetTests { @MainActor static func run() async {
         }
     }
     await test("T-501 with Face ID's sheet in every order, the Social Security number and the PIN of other identification are shown, and the number is copied to nearby devices") {
+        DemoFaceSheet.pace = quick; defer { DemoFaceSheet.pace = 1 }
         for (name,steps) in orders {
             let (model,vault,copies) = try await sheeted()
             guard let ssn = model.item(Demo.ssn.id), let other = model.item(Demo.otherID.id) else { throw Failed(message:"no items") }
@@ -89,6 +93,7 @@ enum FaceSheetTests { @MainActor static func run() async {
         try expect(model.revealed == nil && model.banner?.text == "Nothing was shown. Try again.","shown under the cover, or said nothing: \(model.banner?.text ?? "none")")
     }
     await test("T-503 only the cover of the question's own sheet leaves a shown PIN: a cover that comes later, a recording and leaving the app take it away") {
+        DemoFaceSheet.pace = quick; defer { DemoFaceSheet.pace = 1 }
         let (model,vault,_) = try await sheeted()
         guard let card = model.item(Demo.harbor.id) else { throw Failed(message:"no card") }
         vault.steps = DemoFaceSheet.steps("slow")!; model.path = [card.id]
@@ -103,6 +108,7 @@ enum FaceSheetTests { @MainActor static func run() async {
         try expect(model.revealed == nil && !model.isOpen,"leaving the app did not lock")
     }
     await test("T-504 turning the Access PIN off asks Face ID or Touch ID first, and a no or a cancel leaves it on") {
+        DemoFaceSheet.pace = quick; defer { DemoFaceSheet.pace = 1 }
         for (name,steps) in orders.filter({ ["first","slow","after"].contains($0.0) }) {
             let (model,vault,_) = try await sheeted()
             vault.steps = steps; model.openPin()

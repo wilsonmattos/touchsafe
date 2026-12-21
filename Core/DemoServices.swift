@@ -120,6 +120,10 @@ enum DemoFaceSheet {
     enum Step: Equatable, Sendable { case scene(AppScene), wait(Double), answer }
     @MainActor static var moved: ((AppScene) -> Void)?
     @MainActor static var steps: [Step]?            // a test's own; otherwise those of -faceSheet
+    // How fast the waits pass: 1 as on a device. Tests that prove the order and not the time play them faster. The app
+    // measures them only against sheetPatience and the second of grace after a yes, and faster they stay on the same side
+    // of both, as long as the test does not shorten sheetPatience below them.
+    nonisolated(unsafe) static var pace = 1.0
     static func steps(_ order: String) -> [Step]? {
         switch order {
         case "first": return [.scene(.inactive),.wait(0.6),.scene(.active),.answer]
@@ -141,7 +145,7 @@ enum DemoFaceSheet {
             for step in part {
                 switch step {
                 case .scene(let scene): await MainActor.run { moved(scene) }
-                case .wait(let seconds): try? await Task.sleep(for:.seconds(seconds))
+                case .wait(let seconds): try? await Task.sleep(for:.seconds(seconds*pace))
                 case .answer: break
                 }
             }

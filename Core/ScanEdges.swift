@@ -410,13 +410,13 @@ enum EdgeFinder {
         return (slope,mo-slope*mt)
     }
     // Each color by itself, the one in the middle of seven: sorted by a fixed order of swaps, all three colors at once.
-    private static let swaps = [(0,6),(2,3),(4,5),(0,2),(1,4),(3,6),(0,1),(2,5),(3,4),(1,2),(4,6),(2,3),(4,5),(1,2),(3,4),(5,6)]
+    // Seven values of their own and no list, because this runs for every pixel looked at and a list costs more than the sorting.
     private static func middle(_ a: SIMD3<Float>,_ b: SIMD3<Float>,_ c: SIMD3<Float>,_ d: SIMD3<Float>,_ e: SIMD3<Float>,_ f: SIMD3<Float>,_ g: SIMD3<Float>) -> SIMD3<Float> {
-        var v = [a,b,c,d,e,f,g]
-        for (i,j) in swaps {
-            let low = pointwiseMin(v[i],v[j]); v[j] = pointwiseMax(v[i],v[j]); v[i] = low
-        }
-        return v[3]
+        var (v0,v1,v2,v3,v4,v5,v6) = (a,b,c,d,e,f,g)
+        @inline(__always) func order(_ x: inout SIMD3<Float>,_ y: inout SIMD3<Float>) { let low = pointwiseMin(x,y); y = pointwiseMax(x,y); x = low }
+        order(&v0,&v6); order(&v2,&v3); order(&v4,&v5); order(&v0,&v2); order(&v1,&v4); order(&v3,&v6); order(&v0,&v1); order(&v2,&v5)
+        order(&v3,&v4); order(&v1,&v2); order(&v4,&v6); order(&v2,&v3); order(&v4,&v5); order(&v1,&v2); order(&v3,&v4); order(&v5,&v6)
+        return v3
     }
     private static func crossing(_ a: Side,_ b: Side) -> CGPoint? {
         let cross = a.way.x*b.way.y-a.way.y*b.way.x

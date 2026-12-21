@@ -131,7 +131,11 @@ enum BackTests { @MainActor static func run() async {
         @MainActor func taken(_ scan: Scan,_ scene: DemoScene) async throws {
             camera.scene = scene
             for _ in 0..<80 where !shown(scan) { if scan.phase == .aiming { await camera.show(1) } else { try? await Task.sleep(for:.milliseconds(20)) } }
-            try await until("a picture by itself, \(scan.phase), \(scan.hint)") { shown(scan) }
+            do { try await until("a picture by itself") { shown(scan) } } catch {
+                // Says which side, and what the finishing step makes of the picture the camera took, so a runner that differs shows how.
+                let done = try? await ScanDesk.finish(PictureEdit.jpeg(scene.image(1500)!,quality:0.9),scan.step,view:view)
+                throw Failed(message:"no picture by itself of the \(scan.step.side): \(scan.phase), \(scan.hint), cut by hand \(scan.uncut != nil); finished alone: card \(done?.card != nil), sharp \(done?.sharp ?? false)")
+            }
         }
         try await until("open") { model.isOpen }
         model.add(.card); guard let form = model.form else { throw Failed(message:"no form") }
