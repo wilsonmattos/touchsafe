@@ -6,8 +6,8 @@ import Foundation
 // in lowercase, and the Mac shows it as it is. An iPhone or iPad shows the reason alone, under the face or the finger,
 // so there it begins with a capital letter. Nothing else in the app writes a reason.
 enum Ask: String, CaseIterable, Sendable {
-    case open, setUp, showPIN, showSSN, copySSN, shareSSNCard, shareSSN, sharePIN, setAccessPIN, startOver, changeKey, eraseCloud
-    case showKey, copyKey, export
+    case open, setUp, showPIN, showSSN, copySSN, shareSSNCard, shareSSN, sharePIN, setAccessPIN, turnOffPIN, startOver, changeKey, eraseCloud
+    case showKey, copyKey, export, removeDevice
 
     // As it completes "TouchSafe is trying to ...".
     var phrase: String {
@@ -21,12 +21,14 @@ enum Ask: String, CaseIterable, Sendable {
         case .shareSSN: return "share your Social Security number"
         case .sharePIN: return "share the PIN"
         case .setAccessPIN: return "set your Access PIN"
+        case .turnOffPIN: return "turn off your Access PIN"
         case .startOver: return "start over in iCloud"
         case .changeKey: return "change your Recovery Key"
         case .eraseCloud: return "delete the iCloud copy"
         case .showKey: return "show your Recovery Key"
         case .copyKey: return "copy your Recovery Key"
         case .export: return "export your vault"
+        case .removeDevice: return "remove a device"
         }
     }
 

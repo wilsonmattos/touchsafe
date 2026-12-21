@@ -52,9 +52,10 @@ struct RootView: View {
         .sharing(when:inFront)
         .trashQuestions(when:inFront)
         .cloudPages(when:model.form == nil && model.viewing == nil && !model.settings)
-        .sheet(item:$model.form) { FormView(form:$0).tint(Theme.accent).presentationSizing(.page) }
-        .sheet(isPresented:$model.settings) { SettingsView().tint(Theme.accent) }
-        .sheet(isPresented:entryShown) { EntryPage().messages(when:true).tint(Theme.accent).interactiveDismissDisabled(model.entry.isBusy) }
+        // Every screen covers the whole screen, on the iPhone and the iPad: nothing of the one behind shows at the top.
+        .fullScreenCover(item:$model.form) { FormView(form:$0).tint(Theme.accent) }
+        .fullScreenCover(isPresented:$model.settings) { SettingsView().tint(Theme.accent) }
+        .fullScreenCover(isPresented:entryShown) { EntryPage().messages(when:true).tint(Theme.accent) }
         .fullScreenCover(item:$model.viewing) { ViewerView(viewing:$0) }
         .background { FileAnchor(file:model.opened) }
         .task {
@@ -71,7 +72,7 @@ struct RootView: View {
         #endif
     }
     private var inFront: Bool { model.desk.page == nil && model.form == nil && model.viewing == nil && model.opened == nil && !model.settings && !model.showsCover && !entryShown.wrappedValue }
-    // Share Entry waits for a form, Settings, a picture or a file in front to close. Swiped away, it ends as Cancel or Done do.
+    // Share Entry waits for a form, Settings, a picture or a file in front to close. Taken away, it ends as Cancel or Done do.
     private var entryShown: Binding<Bool> {
         Binding(get:{ model.entry.page != nil && model.form == nil && !model.settings && model.viewing == nil && model.opened == nil },set:{ if !$0 { model.closeEntry() } })
     }

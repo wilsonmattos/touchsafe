@@ -35,8 +35,12 @@ struct ShareAnchor: UIViewControllerRepresentable {
             guard keeper.handing == handing else { return }
             guard place.view.window != nil else { done(); return }
             let sheet = Self.sheet(handing,done) { [model] in model.copyPicture($0) }
-            sheet.popoverPresentationController?.sourceView = place.view
-            sheet.popoverPresentationController?.sourceRect = place.view.bounds
+            // Only the iPad shows the sheet as a popover. On the iPhone a source view has been reported to stop the
+            // handler from being called on iOS 26.
+            if place.traitCollection.userInterfaceIdiom == .pad {
+                sheet.popoverPresentationController?.sourceView = place.view
+                sheet.popoverPresentationController?.sourceRect = place.view.bounds
+            }
             keeper.sheet = sheet
             place.present(sheet,animated:true)
             // The system shows it a moment later and says nothing until then. Once only: asked again, it would

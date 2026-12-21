@@ -22,8 +22,10 @@ mkdir -p "$work/home"
     echo '    exit(Checks.failed == 0 && Checks.passed > 0 ? 0 : 1)'
     echo '} }'
 } > "$work/Main.swift"
-# -disable-sandbox only lets the compiler expand macros inside another sandbox.
-xcrun -sdk macosx swiftc -swift-version 5 -parse-as-library -disable-sandbox -D DEBUG -D TESTING -target "$(uname -m)-apple-macos15.0" \
+# -disable-sandbox only lets the compiler expand macros inside another sandbox. Optimized, as the app is built: the edge
+# search of the camera reads every pixel of a picture many times, and without it the scan tests took twice as long. Nothing
+# here uses assert, which an optimized build leaves out; DEBUG and TESTING stay set.
+xcrun -sdk macosx swiftc -O -wmo -num-threads 8 -swift-version 5 -parse-as-library -disable-sandbox -D DEBUG -D TESTING -target "$(uname -m)-apple-macos15.0" \
     Core/*.swift Tests/*.swift "$work/Main.swift" -o "$work/touchsafe-check"
 # A home folder of its own, so no test can reach a real vault or iCloud folder.
 # Settings stay in memory: see UserDefaults in Tests/Support.swift.

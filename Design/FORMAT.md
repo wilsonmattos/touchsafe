@@ -19,7 +19,7 @@ Every file that holds items says two numbers at the top of its JSON:
 | `format` | the format of the version that wrote this file | 1 |
 | `reader` | the oldest format that can read this file and write it again without losing anything | 1 |
 
-They are in the vault (inside `vault.v1`), in each device file in iCloud, in each daily copy and in the list of an export. A file without them counts as format 1. In the code they are `Format.current` and `Format.reader`, in `Core/Format.swift`.
+They are in the vault (inside `vault.v1`), in each device file in iCloud, in each daily backup and in the list of an export. A file without them counts as format 1. In the code they are `Format.current` and `Format.reader`, in `Core/Format.swift`.
 
 The header of a file, such as `TouchSafe/device/1` or `TouchSafe/backup/1`, and the `version` of the vault's envelope are about how a file is locked. A change there gets a new header, which older versions already refuse.
 
@@ -59,10 +59,10 @@ Set `Format.reader` to the new format and `Format.current` at least as high. Eve
 
 ## Not covered
 
-- A daily copy or `vault.previous` that a newer version wrote on the same device, read later by an older version on that device. The copy is not read, and nothing is erased while it cannot be read, but the older version can write its own copy of the same day in its place. `vault.previous` counts as unreadable and is replaced as soon as something was deleted for good. This happens only when a device goes back to an older version.
-- A mark (its count and device) takes no other keys.
+- A daily backup or `vault.previous` that a newer version wrote on the same device, read later by an older version on that device. The copy is not read, and nothing is erased while it cannot be read, but the older version can write its own copy of the same day in its place. `vault.previous` counts as unreadable and is replaced as soon as something was deleted for good. This happens only when a device goes back to an older version.
+- A mark (its count and device) takes no other keys. Nor do the name of a device in `labels` (its name and count) and a removal in `removed` (its device, `by` and `seen`), see "Devices that are gone" in Design/PHOTOS.md. Both are keys that a version from before them keeps in the vault and does not send; such a version shows the larger name of `names` and, for a removed device, takes a new name as it always did.
 - An earlier Recovery Key that this version cannot read is dropped from the vault. It never leaves the device, and this too happens only after going back to an older version.
 
 ## What changed with format 1
 
-The files had no numbers before. Now the vault, the device files in iCloud, the daily copies and the list of an export start with `format: 1` and `reader: 1`. The moment a photo came in (`added`) keeps keys that it does not know, as every other object already did. Items of a kind that this version does not know were shown as notes and could be edited. Now they are plain rows that nothing here changes.
+The files had no numbers before. Now the vault, the device files in iCloud, the daily backups and the list of an export start with `format: 1` and `reader: 1`. The moment a photo came in (`added`) keeps keys that it does not know, as every other object already did. Items of a kind that this version does not know were shown as notes and could be edited. Now they are plain rows that nothing here changes.

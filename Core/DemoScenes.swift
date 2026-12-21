@@ -8,7 +8,12 @@ import Foundation
 struct DemoScene: Equatable, Sendable {
     // A sheet is one of the made-up pages that can be read.
     // paper: a US letter page of a made-up letter, upright, one of three. wide: a letter page printed lying. a4: an upright A4 page.
-    enum Face: Hashable, Sendable { case front, back, white, red, plain, upright, uprightBack, page, book, sheet(Kind,Int), paper(Int), wide, a4 }
+    // striped: the back of a bank card as many are made, see Back.
+    enum Face: Hashable, Sendable { case front, back, white, red, plain, upright, uprightBack, page, book, sheet(Kind,Int), paper(Int), wide, a4, striped(Back) }
+    // A black stripe across the top and a light panel with the signature strip, the code and the number. Both show much
+    // more clearly than the edge of the card itself, above all on a dark table. block: a panel that has the shape of a card.
+    enum Back: Hashable, Sendable, CaseIterable { case navy, black, white, block }
+    static let back = (number:"4000 0566 5566 5556",code:"407")     // a number that card companies publish for trying things out
     struct Card: Equatable, Sendable {
         var face = Face.front
         var middle = CGPoint(x:0.5,y:0.5)       // in widths of the picture, as everywhere
@@ -129,6 +134,22 @@ struct DemoScene: Equatable, Sendable {
             color(1,1,1); ctx.fill(CGRect(x:80,y:1000,width:300,height:130))       // no part of the card between bands has the shape of a card
             color(0.1,0.1,0.1); write("118",250,1040,64)
             color(0.96,0.96,0.96); write("Northwind",80,1400,80,"Georgia-Bold"); write("Questions?",80,520,52); write(item[.phone],80,440,52)
+        case .striped(let back):
+            switch back { case .black: color(0.12,0.12,0.13); case .white: color(0.94,0.94,0.93); case .navy, .block: color(0.10,0.16,0.28) }
+            ctx.fill(CGRect(origin:.zero,size:size))
+            color(0.02,0.02,0.03); ctx.fill(CGRect(x:0,y:690,width:w,height:210))
+            let panel = back == .block ? CGRect(x:90,y:110,width:960,height:530) : CGRect(x:50,y:70,width:w-100,height:580), left = panel.minX+40
+            if back == .white { color(0.78,0.82,0.86) } else { color(0.86,0.90,0.94) }
+            ctx.fill(panel)
+            let strip = CGRect(x:left,y:panel.maxY-210,width:panel.width*(back == .block ? 0.62 : 0.6),height:110)
+            color(0.99,0.99,0.98); ctx.fill(strip); ctx.fill(CGRect(x:strip.maxX+24,y:strip.minY,width:170,height:strip.height))
+            color(0.80,0.84,0.90); for i in stride(from:strip.minX+10,to:strip.maxX-30,by:26) { ctx.fill(CGRect(x:i,y:strip.minY+8,width:9,height:strip.height-16)) }
+            color(0.10,0.12,0.16)
+            write("AUTHORIZED SIGNATURE",left,strip.maxY+22,24,"Helvetica")
+            write(String(Self.back.number.suffix(4)),strip.maxX-140,strip.minY+32,48,"Helvetica-Oblique")
+            write(Self.back.code,strip.maxX+60,strip.minY+30,56,"Helvetica-BoldOblique")
+            write(Self.back.number,left,strip.minY-120,64,"Helvetica-Bold")
+            write("Customer service 1-800-555-0142",left,strip.minY-200,30,"Helvetica")
         case .paper(let i): paper(i); return ctx.makeImage()
         case .a4: paper(0); return ctx.makeImage()
         case .wide:

@@ -99,6 +99,10 @@ actor DemoCloudSession: VaultSession {
     func notePasswordSaved() async throws { now.status.passwordSaved = true }
     func isBackupPassword(_ password: String) async throws -> Bool { samePassword(password,Demo.password) }
     func devices() async -> [KnownDevice] { now.devices }
+    func rename(_ name: String) async throws {
+        guard let name = DeviceLabel.tidy(name) else { throw Problem(DeviceLabel.problem) }
+        now.devices = now.devices.map { $0.isThis ? KnownDevice(id:$0.id,name:name,isThis:true,lastSeen:$0.lastSeen) : $0 }
+    }
     func remove(device: UUID) async throws { now.devices.removeAll { $0.id == device } }
     func copies() async -> [DailyCopy] { (1...3).map { DailyCopy(id:"copy \($0)",day:Date(timeIntervalSince1970:TimeInterval(VaultBody.demoNow-$0*86_400))) } }
     func items(in copy: DailyCopy) async throws -> [Item] { await items().filter { $0.id != Demo.lost.id }+[Demo.lost] }

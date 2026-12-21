@@ -263,6 +263,24 @@ final class Simulation {
         (d.vault,d.previous,d.files,d.waiting,d.form,d.question,d.backups) = (nil,nil,[:],[:],nil,nil,[]); d.unreadable = false
         say("device \(d.number): the vault is set aside"); counts.add("a vault set aside"); destroyed()
     }
+    // A removed device erases everything TouchSafe keeps on it: the vault, vault.previous, its photos, the Keychain note.
+    // Unlike everything outside the app, this is the app's own doing, so it must not take the last picture or key of anything.
+    private func erase(_ d: Device) throws {
+        destroyed(); let before = lost        // what was gone already, for example a save that the app did not finish
+        d.aside.formUnion(truth.acts.indices.filter(d.vault!.known.contains)); d.asideNames.formUnion(d.vault!.body.mine)
+        (d.vault,d.previous,d.files,d.waiting,d.form,d.question,d.backups,d.remembered) = (nil,nil,[:],[:],nil,nil,[],nil); d.unreadable = false
+        say("device \(d.number): was removed, and erases itself"); counts.add("a removed device erases itself")
+        destroyed()
+        // A photo that a person deleted for good, or whose 30 days were over somewhere, may go with it: it was the last copy of nothing anybody keeps.
+        let ended = lost.subtracting(before).filter { id in truth.expired.contains(id) || devices.contains { $0.vault?.body.good.contains(id) == true } || clouds.contains { $0.news.values.contains { $0.news?.body.good.contains(id) == true } } }
+        if !ended.isEmpty { counts.add("exempt: a removed device erased a photo that was deleted elsewhere",ended.count) }
+        // Damaged in iCloud while nobody downloaded it, so no file says so: no device can know. A known limit.
+        let unseen = lost.subtracting(before).subtracting(ended).filter { id in clouds.contains { $0.photos[id]?.ok == false } }
+        if !unseen.isEmpty { counts.add("exempt, known limit: a removed device erased the only good copy of a picture damaged unseen in iCloud",unseen.count) }
+        let gone = lost.subtracting(before).subtracting(ended).subtracting(unseen)
+        try check(gone.isEmpty,"a removed device erased the last copy","of \(gone.inOrder.map(short)), on device \(d.number)")
+        try wrote()
+    }
     // After something outside the app took files away: whatever nobody can open anymore is not the app's loss.
     // A waiting picture that the vault does not name is of a save that never happened. The next visit erases it.
     private func destroyed(only: UUID? = nil) {
@@ -370,6 +388,13 @@ final class Simulation {
                 try write(d,next)
             } else if turns.chance(40) { signIn(d,d.vault!.account); at = d.account; counts.add("back to the old Apple Account") }
             else { counts.add("a visit before the person decided about the Apple Account") }
+        }
+        // A person removed this device on another one. When nothing is lost by it, everything here goes and it starts as new.
+        // Until the list is complete it writes nothing, so that it neither erases itself nor takes a new name too early.
+        if online {
+            let seen = sight(d)
+            if d.vault!.body.erasesItself(seen,d.remembered,here:Set(d.files.keys)) { try erase(d); return }
+            if !seen.complete, d.vault!.body.removedHere(seen,d.remembered) { counts.add("a removed device waits for the whole list"); return }
         }
         // iCloud can tell too, when the Keychain is as old as the vault
         if online { try rename(d,online:true) }
@@ -624,12 +649,18 @@ final class Simulation {
             }
         case 95..<97: if let export = dice.pick(exports) { try bring(d,export.record,from:export.bytes) }
         default:
-            // Settings can remove a device. One that still lives comes back by itself.
+            // Settings can remove a device. One that still lives erases itself when nothing is lost by it, or comes back by itself.
             if vault.account == d.account, let name = dice.pick(d.news.keys.filter { !vault.body.mine.contains($0) }.inOrder), dice.chance(40) {
                 cloud.news[name] = nil; cloud.copies[name] = nil; cloud.broken.remove(name); d.news[name] = nil; d.broken.remove(name)
                 say("device \(d.number): removes \(short(name))"); counts.add("a device removed in Settings"); destroyed()
                 var next = d.vault!
-                next.body = next.body.removing(name)
+                next.body = next.body.removing(name); next.known.insert(truth.begin(next.body.device,next.known))      // a change of its own, without a value
+                try write(d,next)
+            } else if dice.chance(30) {
+                // And a device gives itself a name, which every device shows once it has its file.
+                var next = d.vault!
+                next.body = next.body.labeled(dice.pick(["Desk","Hall","Kitchen","Den"])!)
+                say("device \(d.number): is called \(next.body.labels[next.body.device]!.name)"); counts.add("a device renamed in Settings")
                 try write(d,next)
             }
         }
@@ -901,7 +932,7 @@ final class Simulation {
         for name in cloud.copies.keys where !names.contains(name) { cloud.copies[name] = nil }
         // Settings lists every device that the vault knows of, also one without a file.
         var first = living[0].vault!
-        for name in first.body.seen.keys where !names.contains(name) { first.body = first.body.removing(name) }
+        for name in first.body.seen.keys.inOrder where !names.contains(name) { first.body = first.body.removing(name); first.known.insert(truth.begin(first.body.device,first.known)) }
         try write(living[0],first)
         try rounds("after the lost devices were removed")
         try together(living,emptied:false)
@@ -980,6 +1011,6 @@ final class Simulation {
         var mixed = news
         for i in mixed.indices { mixed.swapAt(i,dice.below(mixed.count)) }
         let one = news.dropFirst().reduce(news[0]) { $0.joined($1) }, two = mixed.dropFirst().reversed().reduce(mixed[0].joined(mixed[0])) { $0.joined($1) }
-        try check(line(one) == line(two) && one.seen == two.seen,"the order matters","")
+        try check(line(one) == line(two) && one.seen == two.seen && one.labels == two.labels && one.removals == two.removals,"the order matters","")
     }
 }

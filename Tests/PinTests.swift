@@ -178,7 +178,7 @@ enum PinTests { @MainActor static func run() async {
         for _ in 0..<200 where model.desk.page != .connect { try await Task.sleep(for:.milliseconds(5)) }
         try expect(model.desk.page == .connect,"iCloud is not offered after it")
         // An existing vault is not offered it again.
-        let later = AppModel(.demo(.full)); await later.start(); await later.takeStep()
+        let later = AppModel(.demo(.full)); await later.start(); later.moved(to:.active); await later.takeStep()
         try await Task.sleep(for:.milliseconds(50)); try expect(later.isOpen && later.desk.page != .pin,"offered to a vault that was made before")
         await later.turnOffPin(); try expect(later.pin.state == .off,"not turned off")
     }

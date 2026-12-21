@@ -36,9 +36,13 @@ extension AppModel {
             }
             return false
         }
-        // The question of the system covers the app for a moment. What it asked for comes when the app is in front again.
-        for _ in 0..<40 where covered && turn == visit { try? await Task.sleep(for:.milliseconds(50)) }
-        return turn == visit && isOpen && !showsCover
+        // The question of the system covers the app, also after its answer. What it asked for comes when the app is in front
+        // again, see inFront. A yes that ends without it is never dropped in silence.
+        guard await inFront(after:turn) else {
+            if turn == visit, isOpen, !recorded { say("\(nothing) Try again.") }
+            return false
+        }
+        return true
     }
 
     // Shows a PIN or a Social Security number for ten seconds. Touched while shown, it is covered at once.

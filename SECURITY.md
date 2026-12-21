@@ -13,8 +13,8 @@ The design and its known limits are in the [README](README.md#security-decisions
 These are very much in scope, on the iPhone, the iPad and the Mac:
 
 - **A way around Face ID or Touch ID.** Opening the vault, or reading a number, a code or a picture, without the face or finger of the owner. That includes the device passcode opening the vault, getting past the check that asks for the Recovery Key or the Access PIN after the enrolled faces or fingers changed, and the Access PIN opening the vault without its try limit, or on another device.
-- **Secrets or pictures that can be read where they should be sealed.** On the device: the vault file, the files of pictures and other files, the app's temporary folder, anything else the app writes. The one copy in the clear on purpose is the decrypted copy of a file that Apple's viewer or the share sheet needs: one that is still there after they end, or after a lock, unlock or start, is a bug. In iCloud: a device's file, the picture files and the daily copies. A picture that ends up unencrypted anywhere TouchSafe wrote it, including the photo library, is a bug.
-- **The backup and export file format.** A way to read an exported `.touchsafe` file, a device file or a daily copy without its File Password or Recovery Key, to change one without being noticed, or to make an import change items that were already there.
+- **Secrets or pictures that can be read where they should be sealed.** On the device: the vault file, the files of pictures and other files, the app's temporary folder, anything else the app writes. The one copy in the clear on purpose is the decrypted copy of a file that Apple's viewer or the share sheet needs: one that is still there after they end, or after a lock, unlock or start, is a bug. In iCloud: a device's file, the picture files and the daily backups. A picture that ends up unencrypted anywhere TouchSafe wrote it, including the photo library, is a bug.
+- **The backup and export file format.** A way to read an exported `.touchsafe` file, a device file or a daily backup without its File Password or Recovery Key, to change one without being noticed, or to make an import change items that were already there.
 - **Share Entry.** A way to read a shared `.touchsafe-entry` file without the code shown on the sender's screen, a code that opens another share, a PIN or Social Security number, or a picture or file of a Social Security card, that goes along without being ticked or without Face ID or Touch ID, a share that is added twice to the same person's devices, or an entry that changes or replaces an item that was already there.
 - **The clipboard.** A copied value or picture that stays on the clipboard of the device that copied it after 30 seconds, or a copy that is missing the marks that ask clipboard managers not to record it.
 - **The cover.** Card numbers, codes or pictures visible in the app switcher, in a screen recording or on a mirrored screen.
@@ -46,14 +46,14 @@ Each device keeps its own vault, encrypted with a key that comes from a private 
 
 ## Deleted items
 
-A deleted item stays in TouchSafe's own Trash for 30 days, with its pictures, so it can be put back. It is encrypted like everything else. After the 30 days, or after **Delete for Good**, the item's words and the keys of its pictures are erased from this device the next time TouchSafe is opened there. Delete for Good also erases the picture files on this device and in iCloud, and takes the item out of this device's daily copies.
+A deleted item stays in TouchSafe's own Trash for 30 days, with its pictures, so it can be put back. It is encrypted like everything else. After the 30 days, or after **Delete for Good**, the item's words and the keys of its pictures are erased from this device the next time TouchSafe is opened there. Delete for Good also erases the picture files on this device and in iCloud, and takes the item out of this device's daily backups.
 
 Encrypted copies can remain in these places:
 
 | Place | Until |
 | --- | --- |
 | The files of another connected device | TouchSafe is opened there |
-| The daily copies of another device | That device is opened |
+| The daily backups of another device | That device is opened |
 | A device with iCloud turned off that still has the item | You delete it there too |
 | Exported backups | You delete them |
 | A vault that was set aside with **Start Again** | You delete its folder. TouchSafe never opens it again |

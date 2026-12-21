@@ -22,6 +22,7 @@ struct ScanJudge: Sendable {
     private let mustTurn: Bool
     private(set) var turned: Bool
     private var start: TimeInterval?, lastCard: TimeInterval?, lastLook: TimeInterval?, lastFit: TimeInterval?
+    private var lastShaped: TimeInterval?       // when something of the right shape was last seen
     private var fitTime: TimeInterval = 0                               // how long it has been right, without the gaps
     private var recent: [(at: TimeInterval,fits: Bool,blur: CGFloat)] = []
     private var before: (at: TimeInterval,middle: CGPoint)?
@@ -87,7 +88,10 @@ struct ScanJudge: Sendable {
             return (now-(lastCard ?? start ?? now) > 6 ? .search : .aim,nil)
         }
         lost = nil; lastCard = now
-        guard let part = step.shape.part(of:card.quad) else { return (.shape,card) }
+        // Only something of another shape, for long: perhaps the panel on the back of a card whose own edge does not show on
+        // this table. Then the frame lets go of it, and the hint says that the card is not found and that Take Picture works.
+        guard let part = step.shape.part(of:card.quad) else { return now-(lastShaped ?? start ?? now) > 6 ? (.search,nil) : (.shape,card) }
+        lastShaped = now
         card.quad = part
         // Before everything else: the side that was just taken is still there.
         if mustTurn {

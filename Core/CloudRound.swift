@@ -14,15 +14,16 @@ struct CloudMemory {
     var next: Data?                         // the salt of the Recovery Key that another device changed this one to, when it is not here
     var sentNames: Set<String> = []         // what was written last. It may still be on its way
     var leaving = false                     // Turn Off: this device's file says that iCloud is off here, see News.off
+    var removed = false                     // a person removed this device on another one, and it erases itself, see VaultBody.erasesItself
 }
 
 // The rules are in Duties.swift and the order is the one that is written there. Every await lets other calls in: a save,
 // a deletion, the next unlock. So nothing that was decided before one is carried out after it without asking the vault again.
 extension VaultVisit {
-    private static let received = "cloudReceived"
+    static let received = "cloudReceived"
     private var day: Int { clock()/86_400 }
     private var here: Set<UUID> { folder.photoIDs() }
-    private var goes: Bool { !retired && body.own.secret != nil }
+    private var goes: Bool { !retired && !memory.removed && body.own.secret != nil }
 
     func sync() async -> [Item] {
         guard cloudBox != nil, body.own.secret != nil else { return body.list }
@@ -145,9 +146,16 @@ extension VaultVisit {
             : closed.contains(where:aside.salts.contains) ? CloudWords.stillOld : closed.isEmpty ? nil : CloudWords.split
         if memory.next != nil, memory.problem != CloudWords.newer { memory.problem = CloudWords.older }
 
+        // A person removed this device on another one. When nothing is lost by it, it writes, sends and erases nothing more in
+        // iCloud, and the app erases everything TouchSafe keeps on it, so that it starts as new. See VaultBody.erasesItself.
+        let note = try? upkeep.note.read()
+        if body.erasesItself(sight,note,here:here) {
+            (memory.removed,memory.sight,memory.problem,memory.unsent) = (true,nil,nil,false)
+            return
+        }
+        if !sight.complete, body.removedHere(sight,note) { (memory.sight,memory.problem,memory.unsent) = (nil,CloudWords.slow,true); return }
         // A name of its own, then everything the others know. One step, so it is written once.
         var next = body
-        let note = try? upkeep.note.read()
         if next.needsNewName(sight,note) { next = next.renamed(UUID(),note) }
         if next.names[next.device] == nil { next.names[next.device] = Device.label ?? Device.name }
         let alone = next
@@ -286,12 +294,12 @@ extension VaultVisit {
         memory.copies.keys.compactMap { name in CloudName.copy(in:name).flatMap { found in CloudName.date(found.day).map { DailyCopy(id:name,day:$0) } } }.sorted { ($0.day,$0.id) > ($1.day,$1.id) }
     }
     func items(in copy: DailyCopy) async throws -> [Item] {
-        guard let body = memory.copies[copy.id]?.body else { throw Problem("This copy is not on this \(Device.name) yet. Try again in a minute.") }
+        guard let body = memory.copies[copy.id]?.body else { throw Problem("This backup is not on this \(Device.name) yet. Try again in a minute.") }
         return body.list
     }
     // Its photos are here and open before the vault names them.
     func bring(_ item: UUID,from copy: DailyCopy) async throws -> Brought {
-        guard let cloud = cloudBox, let record = memory.copies[copy.id]?.body.record(item) else { throw Problem("This copy is not on this \(Device.name) yet. Try again in a minute.") }
+        guard let cloud = cloudBox, let record = memory.copies[copy.id]?.body.record(item) else { throw Problem("This backup is not on this \(Device.name) yet. Try again in a minute.") }
         guard body.record(item)?.standing != .list else { throw Problem("This item is in your list already. Nothing was changed.") }
         var got: [SealedPhoto] = []
         for photo in record.photos where photo.standing == .list && !body.good.contains(photo.id) && !folder.has(folder.photo(photo.id)) {
@@ -436,6 +444,7 @@ extension VaultVisit {
 
     func cloud() async -> CloudStatus {
         guard let box = cloudBox else { return CloudStatus() }
+        if memory.removed { return CloudStatus(on:true,removed:true) }
         guard body.own.secret != nil else { return CloudStatus(gone:body.own.gone,unfinished:body.own.erasing) }
         if !memory.sentNames.isEmpty, await box.sent(memory.sentNames).all { memory.sentNames = []; if !memory.again, memory.running == nil, memory.problem == nil { memory.unsent = !body.own.unsent.isDisjoint(with:here) } }
         let missing = body.held.subtracting(body.good).subtracting(here)
@@ -481,6 +490,15 @@ extension VaultVisit {
     private func known(_ id: UUID) -> KnownDevice {
         KnownDevice(id:id,name:body.deviceName(id) ?? "Another device",isThis:false,lastSeen:memory.sight?.news(id).flatMap { $0.last > 0 ? Date(timeIntervalSince1970:TimeInterval($0.last*86_400)) : nil })
     }
+    // The name of this device, also while iCloud is off. Its next file carries it to the others.
+    func rename(_ name: String) async throws {
+        guard let name = DeviceLabel.tidy(name) else { throw Problem(DeviceLabel.problem) }
+        guard !retired else { throw LockProblem.canceled }
+        guard body.deviceName(body.device) != name else { return }
+        try save(body.labeled(name))
+        if body.own.secret != nil { memory.unsent = true }
+    }
+    // Another device, never this one: this one turns iCloud off instead.
     func remove(device: UUID) async throws {
         guard let cloud = cloudBox, !body.mine.contains(device) else { return }
         try save(body.removing(device))

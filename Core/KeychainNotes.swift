@@ -23,6 +23,9 @@ extension NoteKeeper {
         if status == errSecSuccess { return }
         let new = place.merging([kSecValueData:data,kSecAttrAccessible:kSecAttrAccessibleWhenUnlockedThisDeviceOnly]) { $1 }
         guard status == errSecItemNotFound, SecItemAdd(new as CFDictionary,nil) == errSecSuccess else { throw Problem("The Keychain could not be written.") }
+    },remove:{
+        let status = SecItemDelete(place as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw Problem("The Keychain could not be written.") }
     })
     #endif
 }

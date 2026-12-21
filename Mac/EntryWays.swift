@@ -14,7 +14,7 @@ struct EntryHandover: View {
             ForEach(EntryHandoff.ways,id:\.name.rawValue) { way in
                 if EntryHandoff.can(way.name,file) {
                     BigButton(way.title,symbol:way.symbol,kind:way.name == .sendViaAirDrop ? .main : .plain) {
-                        EntryHandoff.now.send(file,by:way.name,from:desk.window) { model.entryHanded(sent:$0) }
+                        EntryHandoff.now.send(file,by:way.name,from:desk.window) { model.entryPanelEnded($0) { $0() } }       // the system closes its own panel when it reports
                     }
                 }
             }

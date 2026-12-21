@@ -3,6 +3,7 @@ import Foundation
 // What is inside the vault file, see Design/PHOTOS.md and Design/FORMAT.md. As saved:
 //
 //   { format, reader, device, seen, good: [photo ID], away: [device], accepted: [share ID], names: { device: name },
+//     labels: { device: { name, count } }, removed: [ { device, by: { device, count }, seen } ],
 //     items: [ { id, text: [change], place: [change], answered: [[photo ID]],
 //                photos: [ { id, key, size, width, height, added, was: [photo ID], state: [change] } ] } ],
 //     own: { since, unsent, damaged, earlier, unclean, account, secret, earlierSecrets, told, changedFrom, inCloud, gone, erasing } }
@@ -36,6 +37,20 @@ typealias Seen = [UUID:Int]
 extension Seen {
     func covers(_ mark: Mark) -> Bool { (self[mark.device] ?? 0) >= mark.count }
     func covers(_ other: Seen) -> Bool { other.allSatisfy { (self[$0.key] ?? 0) >= $0.value } }
+}
+
+// What a device calls itself. Only that device changes it, each time with a higher count, so the highest count is the
+// newest name on every device. The same count with two names cannot come from one device; the larger name is taken
+// then, as before there were counts, so the same files give the same name in any order.
+struct GivenName: Equatable, Sendable {
+    var name: String, count: Int
+    func newer(_ other: GivenName) -> GivenName { (count,name) >= (other.count,other.name) ? self : other }
+}
+
+// A person removed `device` in Settings on the device of `mark`. It is a change of that device: `seen` is what it knew
+// then, its own mark included, so a removed device can tell whether it would lose anything by erasing itself.
+struct Removal: Hashable, Sendable {
+    var device: UUID, mark: Mark, seen: Seen
 }
 
 // Where an item or a photo is. `gone` is deleted for good.
@@ -211,7 +226,9 @@ struct VaultBody: Equatable, Sendable {
     var good: Set<UUID> = []        // photos deleted for good. Only a person adds to it, and nothing leaves it
     var accepted: Set<UUID> = []    // shared entries added here, see EntryFile.swift. Each is added once, on every device. Nothing leaves it
     var away: Set<UUID> = []        // device names that nobody waits for: removed by a person, or given up for a new name
-    var names: [UUID:String] = [:]  // what each device calls itself, such as "iPad". Written once and never changed
+    var names: [UUID:String] = [:]  // what each device calls itself, such as "iPad". For versions before `labels`, which comes first
+    var labels: [UUID:GivenName] = [:]  // the same with how often the device renamed itself, see GivenName
+    var removals: [Removal] = []    // the devices that a person removed in Settings, see Duties.swift
     var own = Own()
     var strange: [JSON] = []        // items that cannot be read. They stay as they are
     var reader = Format.reader      // the oldest format that can read what is in here, see Format.swift
@@ -421,6 +438,18 @@ extension VaultBody {
                 all[id] = name
             }
         } ?? [:]
+        labels = try parts.takeIfThere("labels") { json in
+            try json.fields?.reduce(into:[:]) { all,each in
+                guard let id = UUID(uuidString:each.key), let name = each.value.fields?["name"]?.string, let count = each.value.fields?["count"]?.number else { throw Parts.Unreadable() }
+                all[id] = GivenName(name:name,count:count)
+            }
+        } ?? [:]
+        removals = try parts.takeIfThere("removed") { json in
+            try json.items?.map { one in
+                guard let device = one.fields?["device"]?.uuid, let mark = one.fields?["by"].flatMap(Mark.init), let seen = try one.fields?["seen"].flatMap(Change.seen) else { throw Parts.Unreadable() }
+                return Removal(device:device,mark:mark,seen:seen)
+            }
+        } ?? []
         own = try parts.take("own",Own.init)
         (items,strange) = try parts.take("items") { $0.items.map { sort($0,Record.init) } }
         rest = parts.rest
@@ -430,6 +459,8 @@ extension VaultBody {
         if !away.isEmpty { known["away"] = .ids(away) }
         if !accepted.isEmpty { known["accepted"] = .ids(accepted) }
         if !names.isEmpty { known["names"] = .object(Dictionary(uniqueKeysWithValues:names.map { ($0.key.uuidString,.text($0.value)) })) }
+        if !labels.isEmpty { known["labels"] = .object(Dictionary(uniqueKeysWithValues:labels.map { ($0.key.uuidString,.object(["name":.text($0.value.name),"count":.int($0.value.count)])) })) }
+        if !removals.isEmpty { known["removed"] = .list(removals.map { .object(["device":.id($0.device),"by":$0.mark.json,"seen":Change.json($0.seen)]) }) }
         return .object(rest.merging(known) { $1 })
     }
 }

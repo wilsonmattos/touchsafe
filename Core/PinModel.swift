@@ -63,8 +63,10 @@ extension AppModel {
             return false
         }
     }
+    // Face ID or Touch ID first, as for setting one: whoever finds the app open must not change what opens it. A no or a
+    // cancel leaves the PIN on.
     func turnOffPin() async {
-        guard isOpen else { return }
+        guard isOpen, !pin.busy, await confirm(.turnOffPIN,nothing:"The Access PIN is still on.") else { return }
         let turn = visit
         do { try await services.vault.turnOffPin() } catch { if turn == visit { pin.problem = error.localizedDescription }; return }
         guard turn == visit else { return }

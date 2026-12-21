@@ -31,9 +31,11 @@ extension CloudDesk.Question {
         case .changeKey: return "A new key is made. The old one stops working at once. A device that was off for a long time will ask for the new key, so save it before you close this page."
         case .startOver: return "What is in iCloud now cannot be opened without the old Recovery Key. It is set aside, not erased. A device that still has the old Recovery Key can still open its own items. This \(Device.name) starts a new iCloud with a new Recovery Key, and your items here go into it."
         case .remove(let device):
-            guard device.wasUsedLately(now), let last = device.lastSeen else { return "Its file and its daily copies go from iCloud. What is on that device stays there." }
+            // A device that was never seen in iCloud has no time to say, so the warning begins with the advice alone.
+            let keep = "If you still use it, keep it.\n\nIf TouchSafe opens on it again, it erases its items, pictures, files and Access PIN, unless something there never reached your other devices."
+            guard let last = device.lastSeen else { return keep }
             let days = max(0,Int(now.timeIntervalSince(last)/86_400)), when = days == 0 ? "today" : days == 1 ? "yesterday" : "\(days) days ago"
-            return "This device was used \(when). Do you still use it? If you do, keep it. Deleted photos that it has not downloaded yet can be gone for good."
+            return "It was used \(when). "+keep
         }
     }
     var stay: String { switch self { case .off: return "Leave It On"; case .remove: return "Keep It"; case .startOver, .changeKey: return "Cancel" } }
@@ -44,7 +46,7 @@ extension CloudDesk.Question {
 
 extension AppModel {
     var hasCloud: Bool { services.cloud.isThere }
-    private static let offered = "cloudOffered"
+    static let offered = "cloudOffered"
 
     // After every opening. The list is on the screen already.
     func beginCloud() {
@@ -89,6 +91,7 @@ extension AppModel {
             (list,trash,status) = (await session.items(),await session.trash(),await session.cloud())
             guard turn == visit else { return }
         } while before != lists
+        if status.removed { await eraseRemoved(); return }
         show(list)
         if trash != bin.trash { bin.show(trash) }
         if status != desk.status {
@@ -160,6 +163,48 @@ extension AppModel {
 
     // Settings
     func openDevices() { page(.devices) { self.desk.devices = await $0.devices() } }
+    // The name of this device, on every device once its file arrives there. Asks nothing: it shows and opens nothing.
+    func renameDevice(_ name: String) async -> Bool {
+        var done = false
+        await work {
+            guard let session = self.session else { return }
+            try await session.rename(name)
+            self.desk.devices = await session.devices()
+            done = true
+            self.syncNow()
+        }
+        return done
+    }
+    // Removing a device: Face ID or Touch ID first, then the question that says what happens. A refusal changes nothing.
+    // This device is never offered: it turns iCloud off instead.
+    func askRemove(_ device: KnownDevice) async {
+        guard !device.isThis else { return }
+        let page = desk.page
+        await work {
+            let turn = self.visit
+            try await self.services.vault.confirm(Ask.removeDevice.text)
+            guard turn == self.visit, self.isOpen, self.desk.page == page else { throw LockProblem.canceled }
+            // The question of the system covers the app, also seconds after its answer. The warning comes when the app is in
+            // front again, see inFront, and none comes under a cover that stays.
+            guard await self.inFront(after:turn), self.desk.page == page else { throw LockProblem.canceled }
+            self.desk.question = .remove(device)
+        }
+    }
+    // The device file of another device said that this one was removed. Everything TouchSafe keeps here goes, and the app
+    // starts as new, with a page that says why. See VaultBody.erasesItself.
+    func eraseRemoved() async {
+        guard session != nil else { return }
+        lock()
+        (settings,path,form) = (false,[],nil)
+        do { try await services.vault.eraseHere() } catch {
+            refreshClosed()
+            notice = Notice(title:"TouchSafe could not erase this \(Device.name)",text:"It was removed on another device. Open TouchSafe again to finish.")
+            return
+        }
+        Remembered.removedHere = true
+        for key in [Self.offered,VaultVisit.received] { UserDefaults.standard.removeObject(forKey:key) }      // iCloud is offered again, as on a new device
+        refreshClosed()
+    }
     func openCopies() { page(.copies) { self.desk.copies = await $0.copies() } }
     private func page(_ page: CloudDesk.Page,_ load: @escaping (any VaultSession) async -> Void) {
         guard isOpen, let session = session else { return }
@@ -169,11 +214,12 @@ extension AppModel {
     // The Recovery Key opens every item, and it moves the trust to a new face. So it is shown and copied only after
     // Face ID or Touch ID, every time, also while the app is open. A refusal shows and copies nothing.
     // The key in view is kept here and not on the page: on an iPhone or iPad the question of the system sends the app to
-    // inactive, and the cover comes and goes while it asks. The cover hides the key while it is up, so a key that is
-    // shown stays shown through the question of Copy. It goes when the page closes, at a lock, or when it is touched.
+    // inactive, and the cover comes and goes while it asks, also after its answer. The page hides the key while the cover
+    // is up, so a key that is shown stays shown through the question of Copy. It goes when the page closes, at a lock, or
+    // when it is touched.
     func showRecoveryKey() async {
         guard desk.page == .password, await confirm(.showKey), desk.page == .password,
-              let key = await session?.backupPassword(), desk.page == .password, !showsCover else { return }
+              let key = await session?.backupPassword(), desk.page == .password else { return }
         desk.key = key
     }
     func hideRecoveryKey() { desk.key = nil }
@@ -232,8 +278,8 @@ extension AppModel {
         guard turn == visit, isOpen else { throw LockProblem.canceled }
         show(try await session.startedOver(secret))
         desk.status = await session.cloud()
-        // The question of the system covers the app for a moment. The new Recovery Key comes when the app is in front again.
-        for _ in 0..<40 where covered && turn == visit { try? await Task.sleep(for:.milliseconds(50)) }
+        // The question of the system covers the app, also seconds after its answer. The new Recovery Key comes when the app is in front again.
+        _ = await inFront(after:turn)
         await showNewKey()
         syncNow()
     }
@@ -246,8 +292,8 @@ extension AppModel {
         let secret = try await services.cloud.newKey()
         guard turn == visit, isOpen else { throw LockProblem.canceled }
         try await session.changeKey(secret)
-        // The question of the system covers the app for a moment. The new Recovery Key comes when the app is in front again.
-        for _ in 0..<40 where covered && turn == visit { try? await Task.sleep(for:.milliseconds(50)) }
+        // The question of the system covers the app, also seconds after its answer. The new Recovery Key comes when the app is in front again.
+        _ = await inFront(after:turn)
         desk.status = await session.cloud()
         await showNewKey()
         syncNow()

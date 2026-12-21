@@ -8,7 +8,7 @@ Status: built on 2026-12-18.
 - The vault holds the text and, for each photo, only its ID, key and size.
 - Changing a text field rewrites the small vault file. No photo is written or uploaded again.
 - Every device keeps its own copy of every photo, so a passport opens without a connection.
-- Daily copies name photos and do not contain them.
+- Daily backups name photos and do not contain them.
 - When two devices changed the same item without knowing of each other, everything is kept, and the app warns and lets the person choose.
 - Nothing is erased because it looks unused. A photo goes only after a person deleted it.
 
@@ -19,7 +19,7 @@ Status: built on 2026-12-18.
 | `vault.v1` on the device | Items, photo entries, Trash and change marks, in one file | A key in this device's Secure Enclave, opened by Face ID or Touch ID |
 | `vault.previous` beside it | The vault before the last combined change | The same |
 | `Photos/<photo ID>` on the device | One photo | That photo's own key, which is in the vault |
-| `TouchSafe-<device>` in iCloud | What this device knows: items, photo entries, Trash, marks, the IDs of the photos its daily copies need, and of those whose picture it does not have, the name of each device, and the day it was last used | The Recovery Key, shared through iCloud Keychain |
+| `TouchSafe-<device>` in iCloud | What this device knows: items, photo entries, Trash, marks, the IDs of the photos its daily backups need, and of those whose picture it does not have, the name of each device, the devices that were removed, and the day it was last used | The Recovery Key, shared through iCloud Keychain |
 | `Photos/<photo ID>` in iCloud | The same encrypted bytes as on the device | That photo's own key |
 | `History/<device>-<day>` in iCloud | One small copy for each day with changes, the newest 30, without the Trash | The Recovery Key |
 
@@ -117,7 +117,7 @@ Marks exist from the first save, also while iCloud is off. So turning iCloud on 
 **Guards**
 
 - A device never writes over its own iCloud file while that file knows more than the vault does.
-- A device remembers its own highest counter in its own Keychain, not in iCloud. When the vault is behind it, or behind the device's own iCloud file, an older vault was restored. The device then takes a new ID before its next change. Otherwise others would take the change for an old one. It remembers its earlier IDs, and once their files are combined it removes those files and takes over their daily copies. The same goes for a new vault after one was set aside, as soon as the Recovery Key opens the old file.
+- A device remembers its own highest counter in its own Keychain, not in iCloud. When the vault is behind it, or behind the device's own iCloud file, an older vault was restored. The device then takes a new ID before its next change. Otherwise others would take the change for an old one. It remembers its earlier IDs, and once their files are combined it removes those files and takes over their daily backups. The same goes for a new vault after one was set aside, as soon as the Recovery Key opens the old file.
 - Files from a newer format are left alone, and the app asks for an update instead of guessing. What an older version keeps and what makes it stop is in `Design/FORMAT.md`.
 - The vault remembers the Apple Account whose iCloud the person chose. With another one the app reads nothing there, sends nothing, shares no Recovery Key and erases no photo file, here or there, until the person has decided. The vault opens and saves as always, and its Trash counts its days. If the person chooses the new iCloud, every photo that is on this device is sent there. What is in the old one stays as it is. The app says which photos are only there.
 - Whether an older vault was restored is checked before anything else is written, also before the question about the Apple Account.
@@ -129,10 +129,10 @@ The app offers iCloud once, after it was opened for the first time. Later it is 
 
 - With files in iCloud and the Recovery Key in iCloud Keychain, one touch connects. Without it, the key is typed or pasted from another device. A key that does not fit changes nothing.
 - An empty list is believed only after iCloud said that it is complete and ten seconds have passed. Then the app offers to turn iCloud on. It does not ask about other devices. It looks once more at that touch, connects if something has turned up, and only otherwise makes a new Recovery Key.
-- So a device whose iCloud is late can make a second Recovery Key. Each file shows when its key was made. The older key stays: the device with the newer one offers to connect, takes the older one and writes its file and daily copies again with it. Both then have everything. Until then each side keeps its own, and nothing that needs the answer of every device is erased. Each Recovery Key has an entry of its own in iCloud Keychain, so none replaces another.
+- So a device whose iCloud is late can make a second Recovery Key. Each file shows when its key was made. The older key stays: the device with the newer one offers to connect, takes the older one and writes its file and daily backups again with it. Both then have everything. Until then each side keeps its own, and nothing that needs the answer of every device is erased. Each Recovery Key has an entry of its own in iCloud Keychain, so none replaces another.
 - A new Recovery Key is shown at once. Settings says "Not saved yet" until the person says that it is kept somewhere else. Whoever typed it has it.
 - Turning iCloud off ends reading and sending on this device. The items, the photos and what is in iCloud stay. Its file is written once more with `off: true`, its last word, so that another device may delete the iCloud copy. Without that word, for example offline, it still counts there.
-- The vault keeps the earlier Recovery Keys of its own daily copies, so that they can be opened after it takes another one. They never leave the device.
+- The vault keeps the earlier Recovery Keys of its own daily backups, so that they can be opened after it takes another one. They never leave the device.
 
 **Other faces or fingers.** When the faces or fingers that this device knows have changed, Face ID or Touch ID alone does not open the vault. The Recovery Key is asked for once, or the Access PIN when one is set, since that opens the vault by itself after Face ID said no. Either one trusts the new faces from then on. Without iCloud there is no Recovery Key, and then the vault opens after one hour, also with the Access PIN. An hour that was interrupted by a restart begins again. An hour that has begun holds for the PIN also while Face ID is locked and the faces cannot be read. When what the device remembers about the faces cannot be read, neither Face ID nor the PIN opens the vault until it can.
 
@@ -157,14 +157,14 @@ Settings, Recovery Key, offers a quiet "Change Recovery Key" on a connected devi
 
 1. A new Recovery Key with a new salt is made. The vault takes it and keeps the old one beside it, and notes that the person changed it. The new key goes into iCloud Keychain under an entry of its own. It is shown at once, "Not saved yet" until the person says it is kept.
 2. The next visit to iCloud writes a note sealed with the old key, `Keys/<salt of the old key>`, that holds only the salt of the new one. It tells a device with the old key that the new one replaces it, and is no second key made apart, where the older one stays. It never holds a password. A note is never replaced: it is written beside its place and put there in one step that fails when a note is there. That step sees only this device's copy of iCloud, so two devices that find no note can both write one; iCloud then keeps one in the place and turns the other into a double, such as `Keys/<salt> 2`.
-3. The same visit seals this device's daily copies and its own file again with the new key. Each is written as a new file outside the folder, read back, and then put in the place of the old one in one step. An end at any moment leaves the old file or the new one, and the vault holds both keys until the end.
+3. The same visit seals this device's daily backups and its own file again with the new key. Each is written as a new file outside the folder, read back, and then put in the place of the old one in one step. An end at any moment leaves the old file or the new one, and the vault holds both keys until the end.
 4. The old key is forgotten only when every device file that iCloud lists, this device's own included and also one that is still on its way, was read here and is sealed with the new key, and the note of the old key names a key of this device and is sure of itself: iCloud says that it is iCloud's newest and that it has left this device, and iCloud made no double of it, here or in its list. When iCloud says nothing of either, the note is read and is not sure. A note that is here and is not iCloud's newest is fetched and not read, because iCloud may be about to put another device's note in its place. A device file sealed with a key that is not this device's shows that another device changed the same key and may have won, whatever the note says: iCloud can say that a note has left and has no double before its rename reaches this device. Only the files themselves prove that the two keys became one.
 
 **Two devices that change it at the same time.** The note that iCloud keeps in its place wins, and a double never counts. It is the same rule on every device, because a device that sees no double trusts the note in the place, so another rule, such as the lowest salt, could pick another key than a device that has already forgotten the old one. The other device reads that note with the old key, which it still holds, and follows the key it names as it follows any change made elsewhere: from iCloud Keychain by itself, or typed on its page. Its own new key stays beside it until its files are sealed again, and the key in use is "Not saved yet" once more. A device whose note in the place is sure of itself except for a double removes the double; until the double is gone from the folder and from iCloud's list, every device keeps every old key. After taking the other key, a device reads every device file again, since those that did not open with its own key may open now.
 
 Photos keep their own keys and are not written again. Those keys are only in the vault and inside the files that are sealed with the Recovery Key. Exports have their own File Password, and the Access PIN belongs to its device. Neither changes.
 
-**Other devices.** Each reads the note with the old key at its next visit. When the new key has arrived in iCloud Keychain, and the faces that were trusted for the old key are still enrolled, it takes the new one and seals its own file and daily copies again by itself. Without it, the device goes on with the old key, which the device that changed it can still read, and says "Another device uses a different Recovery Key." Its page, "Your Recovery Key was changed", takes only a key that came after the old one, so the old one is refused there. Nothing is erased that needs the answer of a device whose file cannot be read, as always.
+**Other devices.** Each reads the note with the old key at its next visit. When the new key has arrived in iCloud Keychain, and the faces that were trusted for the old key are still enrolled, it takes the new one and seals its own file and daily backups again by itself. Without it, the device goes on with the old key, which the device that changed it can still read, and says "Another device uses a different Recovery Key." Its page, "Your Recovery Key was changed", takes only a key that came after the old one, so the old one is refused there. Nothing is erased that needs the answer of a device whose file cannot be read, as always.
 
 ## Deleting the iCloud copy
 
@@ -174,11 +174,11 @@ Added on 2026-12-19. iOS has no reliable menu to remove an app's hidden containe
 
 **The order**, so that nothing on any device is lost:
 
-1. A plain warning: everything TouchSafe keeps in iCloud is erased, daily copies, pictures, files and any Set Aside folders; the items here stay; other devices keep their own items but stop syncing. Then Face ID or Touch ID. Without it nothing changes.
+1. A plain warning: everything TouchSafe keeps in iCloud is erased, daily backups, pictures, files and any Set Aside folders; the items here stay; other devices keep their own items but stop syncing. Then Face ID or Touch ID. Without it nothing changes.
 2. One more whole visit, and the same check on what it read. A refusal changes nothing.
 3. In one save the vault leaves iCloud as Turn Off does and notes `erasing`. From here on the vault and the photos on this device are never touched.
 4. Everything in the app's folder in iCloud is erased: the device files first, then `History` and `Keys`, then the folders set aside, then anything this version does not know, and `Photos` last.
-5. Only when nothing is left: every Recovery Key entry under `com.rapidcrush.touchsafe.recovery` in iCloud Keychain is removed, and `erasing` goes only when iCloud Keychain is asked again and every entry is known to be gone. A Keychain that gives no answer is never read as empty: an entry that it does not confirm gone counts as left, and without any list one counts as left. The page says how many device files, daily copies, pictures and files and folders were erased.
+5. Only when nothing is left: every Recovery Key entry under `com.rapidcrush.touchsafe.recovery` in iCloud Keychain is removed, and `erasing` goes only when iCloud Keychain is asked again and every entry is known to be gone. A Keychain that gives no answer is never read as empty: an entry that it does not confirm gone counts as left, and without any list one counts as left. The page says how many device files, daily backups, pictures and files and folders were erased.
 
 An end or a failure after step 3 leaves iCloud partly erased and the Recovery Key in iCloud Keychain, so whatever is left can still be opened. The vault still says `erasing`, also after a restart, and Settings offers Delete the Rest, which erases the rest without a new check: every device keeps its own copy of everything, so only what this device was checked for could be lost, and it was.
 
@@ -205,7 +205,7 @@ The photo file in iCloud is erased when all of this is true:
 
 - a person deleted it or its item, which its removal mark shows
 - every device has heard of that, and its 30 days are over on all of them
-- no daily copy needs it
+- no daily backup needs it
 
 A device that is known counts also when it has no file in iCloud right now, for example after all data there was deleted or after a change of the Apple Account. If one answer is missing or cannot be read, nothing is erased, and the next unlock looks again. That iCloud lists the photo is never reason enough, because the list can be an old one and the file can be damaged. Nobody waits for a device that was removed in Settings, or for a name that a device gave up. This erasing leaves no order for other devices.
 
@@ -214,29 +214,43 @@ A device that is known counts also when it has no file in iCloud right now, for 
 **Delete for Good** asks once, names what will go, and then works in this order:
 
 1. The photo IDs go on the list of photos deleted for good, and the item leaves the vault.
-2. This device's daily copies are written again without the item. `vault.previous` becomes a copy of the vault as it is now, so a vault that is restored from it knows of the deletion.
+2. This device's daily backups are written again without the item. `vault.previous` becomes a copy of the vault as it is now, so a vault that is restored from it knows of the deletion.
 3. This device's file is sent to iCloud.
 4. The photo files are erased, here and in iCloud.
 
-If the app ends in between, the next unlock goes on from there. With iCloud off, the steps that need it wait until it is on again. A vault that was never connected with iCloud has no daily copies, so there the photo files are erased at once. The other devices do the same for their copies when they are opened next. A change that the deleting device had not seen keeps the item, as everywhere else, with a warning that says which photos were deleted for good. If that change was putting the photo back or importing it, somebody wanted to keep it. The device that did it then seals the photo again under a new ID and key before it erases the old file. Any other device that kept or changed the photo after it was put back holds its picture until then. It seals the photo again itself only when the device that put it back has removed it, has no picture to seal, or is one that nobody waits for. A device without the picture gives up only for itself, never for another one. If two devices sealed the same photo again without knowing of each other, both copies stay, with a warning.
+If the app ends in between, the next unlock goes on from there. With iCloud off, the steps that need it wait until it is on again. A vault that was never connected with iCloud has no daily backups, so there the photo files are erased at once. The other devices do the same for their copies when they are opened next. A change that the deleting device had not seen keeps the item, as everywhere else, with a warning that says which photos were deleted for good. If that change was putting the photo back or importing it, somebody wanted to keep it. The device that did it then seals the photo again under a new ID and key before it erases the old file. Any other device that kept or changed the photo after it was put back holds its picture until then. It seals the photo again itself only when the device that put it back has removed it, has no picture to seal, or is one that nobody waits for. A device without the picture gives up only for itself, never for another one. If two devices sealed the same photo again without knowing of each other, both copies stay, with a warning.
 
-**Devices that are gone.** The file of a lost or sold device would hold photos in iCloud for good. Settings lists the devices, also those without a file in iCloud, and can remove one, with its file and daily copies. Removing it does not erase what is on that device. From then on no device waits for it, so only a device that is no longer used should be removed.
+**Devices that are gone.** The file of a lost or sold device would hold photos in iCloud for good. Settings lists the devices, also those without a file in iCloud, and can remove one, with its file and daily backups. From then on no device waits for it, so only a device that is no longer used should be removed. A device never removes itself: the list offers it no Remove, and says that turning iCloud off stops its syncing.
 
-Settings shows when each device was last seen. For one that was seen in the last 30 days it asks first: "This device was used 3 days ago. Do you still use it? If you do, keep it. Deleted photos that it has not downloaded yet can be gone for good." Keeping it is the first choice.
+Removing asks Face ID or Touch ID first, then a warning that says what happens, with Keep It as the first choice. For a device seen 3 days ago the warning reads: "It was used 3 days ago. If you still use it, keep it." and then "If TouchSafe opens on it again, it erases its items, pictures, files and Access PIN, unless something there never reached your other devices." A device that was never seen in iCloud gets the same words without the first sentence.
 
-A removed device that is used all the same learns of it when it reads the files of the others. It then takes a new name before it writes anything in iCloud, and joins like a new device. What it has and what was changed there goes to the others.
+**A removal is a change.** It has a mark of the removing device, as any change has, and is written with what that device knew at that moment, its own mark included: `removed` in the vault and in the device file, a list that only grows and combines as a set. The removed name goes into `away` as before, so a version from before removals still stops waiting for it.
 
-## Daily copies
+**A removed device that is used again** learns of it when it reads the files of the others, before it writes anything in iCloud and before it combines. It erases everything that TouchSafe keeps on it, and starts as new, only when nothing is lost by that:
 
-A daily copy is small, since it has no photos. The price: it is not a complete backup by itself. It needs the `Photos` folder beside it, and the rule above keeps every photo that a daily copy names.
+- a removal names this device, or the name its Keychain remembers after an older vault was restored, and was made by another device. An earlier name of this device that was removed is no removal of the device.
+- the removing device knew every change that this vault knows, made here or on any device: what the removal saw covers what this vault has seen. A device that changed anything after it was removed, or heard of a change that the remover had not, fails this.
+- iCloud's list is complete, and every picture and file that this device holds is in it, was sent from here, and was found damaged by nobody. So the last picture stays in iCloud, and the rule below, that a picture goes only when every known device can spare it, still decides when it goes. Nothing that only this device holds is erased.
 
-With every unlock, after the list is shown, the device looks into its own daily copies and takes out what was deleted for good. Reading 30 copies of 200 items takes about a second on a Mac, so nobody waits for it. Items in the list or in the Trash stay in them. It looks at the copies themselves and trusts no note that they are clean, because an older vault that was restored would bring an old note. Nothing that was deleted for good is erased before that.
+Then it writes, sends and erases nothing more in iCloud, and the app erases the vault folder in one step (it is moved aside and then erased, and what an end in the middle leaves is erased at the next start), every vault that was set aside beside it, the Access PIN and the Keychain note of its name. The Recovery Key in iCloud Keychain stays, because it belongs to every device, and so does the record of the trusted faces: without it any face added since could take the Recovery Key from iCloud Keychain untyped. The door says that this device was removed and erased, and iCloud is offered again as on a new device. Connected again, it is a new device with a new name and gets everything back from the others.
+
+When the list is not complete, such a device writes nothing in iCloud and waits. When nothing would be lost is not true, it keeps everything, takes a new name before it writes anything in iCloud, and joins like a new device, as every removed device did before: what it has and what was changed there goes to the others.
+
+Two devices that removed each other, or several in a ring, keep everything: each made a removal, a change, that the removal of itself did not know of. In any set of removals at least one removing device never erases itself, and every device that erases itself was removed by one that knew all it knew. Removing also takes the other's file away. When no device file is left in iCloud after that, both turn iCloud off as after a deleted iCloud copy, still keeping everything, and the person turns it on again on one of them.
+
+**The name of a device.** Each device says what it calls itself, "iPhone" or the name of a Mac at first. Settings, Devices, can rename this device, a line of 1 to 40 characters. The name is stored with a count that goes up with each rename, `labels: { device: { name, count } }`, and the highest count wins on every device in any order; two names with the same count, which one device never makes, are settled by the larger name, as `names` always was. `names` is still written with the same name for versions before `labels`, which take the larger name and may show an older one. A device that takes a new name after an older vault was restored keeps the name the person gave it. A rename is no change of an item and makes no mark: it reaches the others with the next file of the device.
+
+## Daily backups
+
+A daily backup is small, since it has no photos. The price: it is not a complete backup by itself. It needs the `Photos` folder beside it, and the rule above keeps every photo that a daily backup names.
+
+With every unlock, after the list is shown, the device looks into its own daily backups and takes out what was deleted for good. Reading 30 copies of 200 items takes about a second on a Mac, so nobody waits for it. Items in the list or in the Trash stay in them. It looks at the copies themselves and trusts no note that they are clean, because an older vault that was restored would bring an old note. Nothing that was deleted for good is erased before that.
 
 It looks at `vault.previous` in the same way. If that still holds words or keys that were deleted for good, it becomes a copy of the vault as it is now. If it is damaged and can never be read, nobody can tell what is in it. So it is replaced as soon as anything was ever deleted for good, and left alone before that.
 
-Opening a daily copy shows its items and puts chosen ones back. Their photos are downloaded and opened first, then the vault is written, as with a new photo. If a photo has been deleted for good since, the text comes back and the app says which photos do not.
+Opening a daily backup shows its items and puts chosen ones back. Their photos are downloaded and opened first, then the vault is written, as with a new photo. If a photo has been deleted for good since, the text comes back and the app says which photos do not.
 
-When a device takes another Recovery Key, it writes its daily copies again with the new one.
+When a device takes another Recovery Key, it writes its daily backups again with the new one.
 
 ## Export and import
 
@@ -254,7 +268,7 @@ Share hands the picture to the share sheet from memory, as a JPEG without locati
 
 ## Files
 
-Added on 2026-12-19. Every item can hold files of any kind besides its pictures, up to 50 MB each and as many as the person likes. A file is a photo entry like any other: its own sealed file with its own random key, the same waiting name, the same sending, combining, Trash, Delete for Good, daily copies, export and import. Everything on this page holds for it, with these differences:
+Added on 2026-12-19. Every item can hold files of any kind besides its pictures, up to 50 MB each and as many as the person likes. A file is a photo entry like any other: its own sealed file with its own random key, the same waiting name, the same sending, combining, Trash, Delete for Good, daily backups, export and import. Everything on this page holds for it, with these differences:
 
 - **Kept as it came.** Nothing in it is read, cleaned or changed. A picture from Files, the clipboard or a drop (JPEG, PNG, HEIC, TIFF, GIF, BMP, WebP) is drawn again as every picture is. Anything else is a file.
 - **Its name and type are in the vault**, sealed with it, in the photo entry as `what: "file"`, `name` and `type`. They go with the key: once its 30 days are over, nothing about it is left but its marks. A name that came from another device is made safe before it names a file on the disk: no folders, no leading dot, at most 160 bytes.
@@ -269,14 +283,14 @@ Added on 2026-12-19. Every item can hold files of any kind besides its pictures,
 
 Added on 2026-12-19. One item for somebody else's TouchSafe, see "Share Entry" in the README and `Core/EntryFile.swift`. It leaves the photo rules above untouched:
 
-- **Sending reads, it never changes.** The item's words as kept, unknown fields included, and the chosen pictures and files are read into memory and sealed into one file with a new random key; each picture and file is sealed again under a key and ID of its own, a file in pieces as in the vault. Nothing in the vault, in iCloud or in a daily copy changes.
+- **Sending reads, it never changes.** The item's words as kept, unknown fields included, and the chosen pictures and files are read into memory and sealed into one file with a new random key; each picture and file is sealed again under a key and ID of its own, a file in pieces as in the vault. Nothing in the vault, in iCloud or in a daily backup changes.
 - **What stays behind** unless ticked: every protected field (the PIN, the Social Security number), and the pictures and files of a Social Security card. Anything protected that goes asks Face ID or Touch ID first.
 - **At most 100 MB**, so that both devices can hold an entry in memory. Files known to be larger together are refused before any is read.
 - **Receiving adds, it never replaces.** A new item with new IDs. Pictures are cleaned and sealed as any new ones, files kept as they came. The vault keeps the IDs of accepted shares, combined like the photos deleted for good, so the person's other devices refuse the same share.
 
 ## With iCloud off
 
-Everything above works on one device, without daily copies. Photos are only there, and deleting the app deletes them. Settings says so and offers iCloud or an export.
+Everything above works on one device, without daily backups. Photos are only there, and deleting the app deletes them. Settings says so and offers iCloud or an export.
 
 ## Cost
 
@@ -296,14 +310,16 @@ Everything above works on one device, without daily copies. Photos are only ther
 
 ## Known limits
 
-- The text of an item has no history. An edit replaces what was there, apart from versions made apart. Earlier text is in a daily copy, if one was made.
-- A device that stays off keeps its files, daily copies and Trash as they are until it is opened or removed. Until then, photos are not erased after 30 days, neither in iCloud nor on the other devices. They take up space there, without their keys. Delete for Good does not wait for it.
-- A photo waits in iCloud until no daily copy needs it. Daily copies are made only on days with changes, so that can take long if little changes. Delete for Good is the quick way.
+- The text of an item has no history. An edit replaces what was there, apart from versions made apart. Earlier text is in a daily backup, if one was made.
+- A device that stays off keeps its files, daily backups and Trash as they are until it is opened or removed. Until then, photos are not erased after 30 days, neither in iCloud nor on the other devices. They take up space there, without their keys. Delete for Good does not wait for it.
+- A photo waits in iCloud until no daily backup needs it. Daily backups are made only on days with changes, so that can take long if little changes. Delete for Good is the quick way.
 - A Mac that is restored as a whole, its Keychain included, learns only from iCloud that its vault is an older one. Other devices can take a change that was made there before iCloud was reached for an old one.
 - One device alone, with its clock set a month ahead, empties its Trash early.
 - A photo that was never sent before its only device was lost is gone.
 - A deleted photo can be gone after 30 days although somebody put it back, if that was on a device without the picture that the others had never heard of.
 - A device that was removed in Settings while it is still used can lose a photo: one that was deleted on another device more than 30 days before and that it never downloaded. Settings asks before it removes a device that was seen recently.
+- A removed device that erases itself can take the only good copy of a picture whose copy in iCloud was damaged while no device downloaded it, so no file says so. A damage that a device found keeps it from erasing itself.
+- A device whose vault was restored from before a removal that it made itself, and whose own file in iCloud is gone, no longer knows of that removal, so it could erase itself on a removal that did not know of its own.
 - After an older vault was restored, the device does not know what was done there after that copy was made. If a photo was put back in that time and another device deleted it for good, the Put Back can be forgotten and the photo is gone. And a photo that was deleted long ago can come back as an entry whose picture is already erased.
 - If the app ended just while it saved, and then an older vault is restored, an item can be in the Trash that should be in the list.
 - A photo that was deleted for good and then sealed again can be removed before the change of a third device arrives. It then waits in the Trash for 30 days, without a warning, although that device had kept it.
