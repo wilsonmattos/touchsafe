@@ -19,6 +19,7 @@ struct News: Equatable, Sendable {
     var damaged: Set<UUID> = []         // photos that it found damaged in iCloud
     var last = 0                        // the day it was last used, in days since 1970. Only for the list in Settings
     var off = false                     // its last word before iCloud was turned off there. Only for Delete the iCloud Copy
+    var sharing: SharingBook? = nil     // its People, SharingBook.sent, see Core/ShareVault.swift. Versions before sharing keep it as a key they do not know
 
     // Whether the days are over on this device. It must know everything that `marks` names, so that this is its
     // answer to that deletion and not to an earlier one. That it has the picture itself is no answer.
@@ -65,18 +66,21 @@ extension VaultBody {
         if belongs(to:account) { return self }
         return noting { $0.account = account; $0.unsent.formUnion(held.subtracting(good).intersection(here)); $0.damaged = [] }
     }
-    func combined(with sight: Sight,now: Int) -> VaultBody { belongs(to:sight.account) ? combined(with:sight.news.map(\.body),now:now) : self }
+    func combined(with sight: Sight,now: Int) -> VaultBody {
+        belongs(to:sight.account) ? combined(with:sight.news.map(\.body),now:now).sharingCombined(with:sight.news,now:now) : self
+    }
 
     // This device's file
     func news(needed: Set<UUID>,here: Set<UUID>) -> News {
         var sent = self
         (sent.own,sent.rest) = (Own(),[:])
         sent.seen[device] = count           // also without a change of its own, so that everybody knows of this device
-        return News(body:sent,needed:needed.subtracting(good),missing:held.subtracting(good).subtracting(here),damaged:own.damaged)
+        sent.sharing = SharingBook()        // it goes as its own field
+        return News(body:sent,needed:needed.subtracting(good),missing:held.subtracting(good).subtracting(here),damaged:own.damaged,sharing:sharing.sent)
     }
     // Whether everything in that file is in this vault.
     func knows(_ news: News) -> Bool {
-        seen.covers(news.body.seen) && good.isSuperset(of:news.body.good) && accepted.isSuperset(of:news.body.accepted) && away.isSuperset(of:news.body.away) && Set(strange).isSuperset(of:news.body.strange)
+        seen.covers(news.body.seen) && good.isSuperset(of:news.body.good) && away.isSuperset(of:news.body.away) && Set(strange).isSuperset(of:news.body.strange)
             && Set(removals).isSuperset(of:news.body.removals) && news.body.labels.allSatisfy { id,label in labels[id].map { $0.newer(label) == $0 } ?? false }
     }
     // Whether this device's own file may be written over. A file that nobody can read does not know
@@ -289,15 +293,16 @@ extension VaultBody {
 extension News {
     init(_ json: JSON) throws {
         guard var fields = json.fields, let needed = fields["needed"]?.idSet, let missing = fields["missing"]?.idSet, let damaged = fields["damaged"]?.idSet else { throw Parts.Unreadable() }
-        let last = fields["last"]?.number ?? 0, off = fields["off"] == .bool(true)
-        (fields["needed"],fields["missing"],fields["damaged"],fields["last"],fields["off"],fields["own"]) = (nil,nil,nil,nil,nil,Own().json)
-        try self.init(body:VaultBody(.object(fields)),needed:needed,missing:missing,damaged:damaged,last:last,off:off)
+        let last = fields["last"]?.number ?? 0, off = fields["off"] == .bool(true), sharing = fields["sharing"].flatMap(SharingBook.init)
+        (fields["needed"],fields["missing"],fields["damaged"],fields["last"],fields["off"],fields["sharing"],fields["own"]) = (nil,nil,nil,nil,nil,nil,Own().json)
+        try self.init(body:VaultBody(.object(fields)),needed:needed,missing:missing,damaged:damaged,last:last,off:off,sharing:sharing)
     }
     var json: JSON {
         guard case .object(var fields) = body.json else { return .null }
         (fields["own"],fields["needed"],fields["missing"],fields["damaged"]) = (nil,.ids(needed),.ids(missing),.ids(damaged))
         if last > 0 { fields["last"] = .int(last) }
         if off { fields["off"] = .bool(true) }
+        if let sharing, let json = sharing.json { fields["sharing"] = json }
         return .object(fields)
     }
 }

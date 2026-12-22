@@ -47,6 +47,7 @@ struct VaultFolder: Sendable {
 
     var vault: URL { url.appendingPathComponent("vault.v1") }
     var previous: URL { url.appendingPathComponent("vault.previous") }
+    var people: URL { url.appendingPathComponent("people.v1") }      // People of sharing, see Core/ShareVault.swift
     var photos: URL { url.appendingPathComponent("Photos",isDirectory:true) }
     func photo(_ id: UUID) -> URL { photos.appendingPathComponent(id.uuidString) }
     func waiting(_ id: UUID) -> URL { photo(id).appendingPathExtension("waiting") }
@@ -90,6 +91,19 @@ struct VaultFolder: Sendable {
         guard Darwin.rename(new(file).path,file.path) == 0 else { throw Problem("The vault could not be written. Nothing was changed.") }
         reached(written)
     }
+    // The same for a file that is no step of a save, such as people.v1.
+    func replace(_ file: URL,with data: Data) throws {
+        try put(data,at:new(file))
+        guard Darwin.rename(new(file).path,file.path) == 0 else { throw Problem("A file could not be written. Nothing was changed.") }
+    }
+    // A file that cannot be read is moved aside under its name and the time, never written over, and never erased.
+    func setAside(_ file: URL,_ time: Int) throws {
+        var time = time
+        func old() -> URL { file.deletingLastPathComponent().appendingPathComponent(file.deletingPathExtension().lastPathComponent+".old-\(time)") }
+        while has(old()) { time += 1 }
+        try files.moveItem(at:file,to:old())
+    }
+    func remove(_ file: URL) throws { if has(file) { try files.removeItem(at:file) } }
     func keepWaiting(_ photo: SealedPhoto) throws {
         guard !has(self.photo(photo.id)) else { throw Problem("This photo is here already. Nothing was changed.") }
         try put(photo.file,at:waiting(photo.id))
@@ -112,7 +126,7 @@ struct VaultFolder: Sendable {
     }
     // What a save left behind when the app ended. `named`: the photos that the vault on disk names.
     func tidy(named: Set<UUID>) {
-        for file in [vault,previous] { try? files.removeItem(at:new(file)) }
+        for file in [vault,previous,people] { try? files.removeItem(at:new(file)) }
         for name in (try? files.contentsOfDirectory(atPath:photos.path)) ?? [] where name.hasSuffix(".waiting") {
             guard let id = UUID(uuidString:String(name.dropLast(8))) else { continue }
             if named.contains(id) { finish(id) } else { dropWaiting(id) }

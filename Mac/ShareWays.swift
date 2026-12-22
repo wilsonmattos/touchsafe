@@ -32,13 +32,13 @@ struct ShareWays: View {
     private var service: NSSharingService?
     private var finished: (@MainActor () -> Void)?         // for a file: its copy may go only once the other app has it
     private weak var window: NSWindow?
-    static func can(_ name: NSSharingService.Name,_ packet: Packet) -> Bool { NSSharingService(named:name)?.canPerform(withItems:[packet.provider]) == true }
+    static func can(_ name: NSSharingService.Name,_ packet: Packet) -> Bool { HandOff.can(name,[packet.provider]) }
     func send(_ packet: Packet,by name: NSSharingService.Name,from window: NSWindow?) {
         guard let service = NSSharingService(named:name) else { return }
         service.delegate = self
         service.subject = packet.name
         self.service = service; self.window = window
-        service.perform(withItems:[packet.provider])
+        HandOff.perform(service,name,[packet.provider])
     }
     func drop() { service = nil; let done = finished; finished = nil; done?() }
     // A file under its own name, from its decrypted copy.
@@ -48,7 +48,7 @@ struct ShareWays: View {
         service.delegate = self
         service.subject = file.name
         self.service = service; self.window = window; finished = done
-        service.perform(withItems:[file.url])
+        HandOff.perform(service,name,[file.url])
     }
     func sharingService(_ service: NSSharingService,didShareItems items: [Any]) { drop() }
     func sharingService(_ service: NSSharingService,didFailToShareItems items: [Any],error: any Error) { drop() }

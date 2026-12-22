@@ -173,7 +173,7 @@ enum ExportTests { @MainActor static func run() async {
         _ = try await next.importing(open(file),go); let list = await next.items(), trash = await next.trash()
         try expect(list.count == 1 && list[0].question == nil && Set((list+trash.items.map(\.item)).map(\.title)) == ["One","Two"] && trash.items.count == 1,"a text is lost: \(list.map(\.title))")
     }
-    await test("T-146 the pages: made, handed over and brought in again, and a lock keeps only what was typed") {
+    await test("T-146 the pages: made, handed over and brought in again, and a lock keeps nothing, not even what was typed") {
         let device = try DemoDevice(), scratch = try scratchFolder(), place = try scratchFolder().appendingPathComponent("kept.touchsafe"); _ = try await full(device)
         var phone = PhoneActions(); phone.scratch = { scratch }
         @MainActor func start(_ device: DemoDevice) async -> AppModel {
@@ -186,12 +186,14 @@ enum ExportTests { @MainActor static func run() async {
         (model.backup.password,model.backup.again) = (exportPassword,exportPassword); await model.makeExport()
         guard case .ready(let report) = model.backup.stage, let file = model.backup.file else { throw Failed(message:"not ready: \(model.backup.problem ?? "")") }
         try expect(report.items == 3 && file.pathExtension == "touchsafe" && file.lastPathComponent.hasPrefix("TouchSafe "),file.lastPathComponent)
-        model.lock(); try expect(try model.backup.stage == .asking && model.backup.password == exportPassword && model.backup.file == nil && inScratch().isEmpty,"after a lock the file is still there, or the password is gone"); await model.unlock()
+        model.lock(); try expect(try model.backup.stage == .asking && model.backup.page == nil && model.backup.password.isEmpty && model.backup.again.isEmpty && model.backup.file == nil && inScratch().isEmpty,"after a lock the file or the File Password is still there"); await model.unlock()
+        model.openExport(); (model.backup.password,model.backup.again) = (exportPassword,exportPassword)
         await model.makeExport(); try FileManager.default.moveItem(at:model.backup.file!,to:place); model.exportMoved(.success(place))
         try expect(try model.backup.stage == .stored(report) && model.backup.password.isEmpty && inScratch().isEmpty,"not handed over, or something stays"); model.closeBackup()
         let other = await start(try empty()); other.openImport(); await other.chooseImport(.success(place)); try expect(other.backup.source?.name == "kept.touchsafe","\(other.backup.problem ?? "no file")")
         other.backup.password = "not this password"; await other.runImport(); try expect(other.backup.problem?.contains("File Password") == true && other.items.isEmpty && other.backup.source != nil,"a wrong password")
-        other.backup.password = exportPassword; other.lock(); try expect(other.backup.source != nil && other.backup.page == .importing,"the file is gone after a lock"); await other.takeStep(); await other.runImport()
+        other.backup.password = exportPassword; other.lock(); try expect(other.backup.source == nil && other.backup.page == nil && other.backup.password.isEmpty,"the file to import or its File Password stayed through a lock"); await other.takeStep()
+        other.openImport(); await other.chooseImport(.success(place)); other.backup.password = exportPassword; await other.runImport()
         guard case .brought(let brought,let titles) = other.backup.stage else { throw Failed(message:other.backup.problem ?? "nothing") }
         try expect(brought.title == "3 items came in" && titles == ["Alder","Birch","Cedar"] && other.items.count == 3 && other.backup.password.isEmpty,"\(brought.title) \(titles)")
         other.lock(); try expect(other.backup.page == nil,"the titles can be read while locked")

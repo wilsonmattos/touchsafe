@@ -142,8 +142,14 @@ For somebody who lost the Recovery Key. A device that is not connected, and find
 
 1. A warning says what happens: what is in iCloud cannot be opened without the old Recovery Key, it is set aside and not erased, a device that still has the old key can still open its own items, and this device starts a new iCloud with a new Recovery Key. Start Over, or Cancel.
 2. Face ID or Touch ID. Without it nothing changes.
-3. Once iCloud's list is complete and every device file is here, every TouchSafe file in iCloud is moved, byte for byte, into a folder of its own inside the container, such as `Set Aside 2026-12-19 15.30.12/`: the device files first, then `History` and `Photos`. A new Recovery Key is made in the same step.
+3. Once iCloud's list is complete and every device file is here, every TouchSafe file in iCloud is moved, byte for byte, into a folder of its own inside the container, such as `Set Aside 2026-12-19 15.30.12/`: the device files first, then `History`, `Keys` and `Photos`. A new Recovery Key is made in the same step.
 4. This device connects with the new key. Its items and photos are kept and become the new iCloud, every photo it has is sent again, and the new key is shown at once with "Not saved yet".
+
+**Everything or nothing.** The new Recovery Key is made before anything moves. Then it is kept in the vault, or everything goes back: never neither, or every device would wait for a key that nobody has. It goes back when one move fails, when the vault cannot keep the key, and when the vault locks in between; an iPhone or iPad is asked for time to finish. The device files, which moved first, go back last, each in one step that fails when its place is taken, so nothing is ever moved over a file that came there meanwhile, and nothing is erased. Then the empty folder goes. What cannot go back stays in the folder, which is renamed to `Not Put Back …`, a name that stops no device. When that fails too, the page says that Start Over stopped halfway. In both cases Start Over is offered again, and it finishes.
+
+**Put back while another device had seen the folder.** That device stopped for the new key. It looks every few seconds whether its own key is still set aside, goes on with it by itself once it is not, and its page closes.
+
+**The app ended in the middle.** Nothing is undone at the next start. The device that began it finishes it: with Start Over while files of devices are left at the top, and with Turn On when there are none. Until then the devices of the old key keep their items and write nothing.
 
 **The folder that was set aside** is never read as anybody's iCloud again, never written to, and never erased: not by the 30 days, not by Delete for Good on any device, not by removing a device. Only Delete the iCloud Copy erases it, with everything else. Erasing in iCloud only ever names `Photos/<ID>` at the top. Only the salt at the start of each device file in there is read, to know which Recovery Keys were set aside.
 
@@ -277,16 +283,17 @@ Added on 2026-12-19. Every item can hold files of any kind besides its pictures,
 - **Opening and sharing need a real file.** Apple's viewer and the share sheet are handed a decrypted copy in a folder of its own (`TouchSafe-Open-…`) in the app's temporary folder, written for the owner alone and, on the iPhone and iPad, with complete file protection. It is erased when the viewer closes or sharing ends, and every copy at every lock, unlock and start. Nothing can be changed in the viewer. The share sheet has no Copy for a file: a whole file would stay on the clipboard for good.
 - **Details inside a file** (its author, the place of a photo in a PDF) stay as they are, and the app does not warn about them.
 - **Scanned pages are a file.** Pages from the camera become one PDF on the device, each page one cleaned picture and nothing else, and join the form as a file chosen from Files would. The scan stops offering pages before the PDF reaches the limit of a file.
-- **One place erases every copy.** `AppModel.eraseCopies` runs at the start, at every unlock and at every lock: the viewer's and the share sheet's copies, a shared entry on its way out, whatever the system left in the temporary folder, and on the iPhone and iPad the Inbox where a shared entry arrives.
+- **One place erases every copy.** `AppModel.eraseCopies` runs at the start, at every unlock and at every lock: the viewer's and the share sheet's copies, a share or a card on its way out, whatever the system left in the temporary folder, and on the iPhone and iPad the Inbox where a share or a card arrives.
 
-## Share Entry
+## Sharing with a person
 
-Added on 2026-12-19. One item for somebody else's TouchSafe, see "Share Entry" in the README and `Core/EntryFile.swift`. It leaves the photo rules above untouched:
+Added on 2026-12-21, in place of Share Entry. One item for a person in People, see "Sharing with a person" in the README, `Core/PeopleShare.swift` and `Core/ShareFile.swift`. It leaves the photo rules above untouched:
 
-- **Sending reads, it never changes.** The item's words as kept, unknown fields included, and the chosen pictures and files are read into memory and sealed into one file with a new random key; each picture and file is sealed again under a key and ID of its own, a file in pieces as in the vault. Nothing in the vault, in iCloud or in a daily backup changes.
-- **What stays behind** unless ticked: every protected field (the PIN, the Social Security number), and the pictures and files of a Social Security card. Anything protected that goes asks Face ID or Touch ID first.
-- **At most 100 MB**, so that both devices can hold an entry in memory. Files known to be larger together are refused before any is read.
-- **Receiving adds, it never replaces.** A new item with new IDs. Pictures are cleaned and sealed as any new ones, files kept as they came. The vault keeps the IDs of accepted shares, combined like the photos deleted for good, so the person's other devices refuse the same share.
+- **Sending reads, it never changes.** The item's words as kept, unknown fields included, and the chosen pictures and files are read into memory and sealed into one file: each picture and file is a part of its own, in raw bytes, under one content key that is sealed for every device of the receiver. Nothing in the vault, in iCloud or in a daily backup changes.
+- **What stays behind** unless ticked: the notes, every protected field (the PIN, the Social Security number), and the pictures and files of a Social Security card. Anything protected that goes asks Face ID or Touch ID first.
+- **At most 100 MB**, so that both devices can hold a share in memory. Files known to be larger together are refused before any is read, and a share file is refused by its size before it is read.
+- **24 hours there, 5 minutes here.** A share says when it was made and until when it opens: 24 hours, and the receiving app refuses a file with a longer limit or none. Up to version 1.6.2 the limit was 5 minutes; those files keep it, and those versions refuse a longer one. The sender's own copy, and that of a card file, is erased when it was sent, when its page closes, after 5 minutes and at the lock. On the Mac, **Save as File…** writes the same sealed bytes where the person chooses; that copy is theirs, and the app never touches it again.
+- **Receiving adds, it never replaces.** A new item with new IDs. Pictures are cleaned and sealed as any new ones, files kept as they came. People (`people.v1`, beside the vault) keep the IDs of shares that were added, and iCloud carries them, so the owner's other devices refuse the same share.
 
 ## With iCloud off
 

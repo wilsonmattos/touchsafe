@@ -611,13 +611,14 @@ struct Banner: Equatable, Sendable {
     // The file in Apple's viewer. Its decrypted copy goes as soon as it is closed or another takes its place.
     var opened: OpenedFile? { didSet { if oldValue != opened { FileCopies.erase(oldValue); coverAll() } } }
     @ObservationIgnored private var opening = false         // a file is being decrypted for the viewer or the share sheet
-    var settings = false { didSet { coverAll() } }             // the settings are in front
+    // The settings are in front, People with them. Closing them, also by the lock, forgets what their pages held.
+    var settings = false { didSet { coverAll(); if oldValue, !settings { endSteps(); forgetSettings() } else if !settings, people.page == .people { endPeople() } } }
     let bin = TrashBin()                                            // the Trash, see TrashModel.swift
     let desk = CloudDesk()                                          // iCloud, see CloudModel.swift
     let backup = BackupDesk()                                       // export and import, see BackupModel.swift
     let choice = ChoiceDesk()                                       // what to keep after changes made apart, see ChoiceModel.swift
     let pin = PinDesk()                                             // the Access PIN, see PinModel.swift
-    let entry = EntryDesk()                                         // Share Entry, see EntryModel.swift
+    let people = PeopleDesk()                                       // sharing with a person, see PeopleModel.swift
     var look = Remembered.look { didSet { Remembered.look = look } }
     var notice: Notice?
     @ObservationIgnored let previews = Previews()
@@ -635,15 +636,30 @@ struct Banner: Equatable, Sendable {
     @ObservationIgnored private var asksAtStart = false     // the app came to the front before start() ran
     @ObservationIgnored private var gate: (any VaultGate)?  // the vault is open behind it, after the enrolled faces changed
     @ObservationIgnored private var copies = 0
+    @ObservationIgnored private(set) var stepPass = StepPass()     // of the page of Settings in front now, see StepPass
+    @ObservationIgnored var asking = 0                      // Face ID or Touch ID questions of confirm still open, see stepRuns
+    // A file another app handed over is read within this many seconds, or given up: an iCloud Drive file that cannot
+    // download never ends its read. Tests set a shorter wait and a read of their own. See receive.
+    @ObservationIgnored var readWait = 12.0
+    @ObservationIgnored var readFile: @Sendable (URL) throws -> Data = { try ShareFile.read($0) }
+    // Cards the Mac's share menu is still sending after a click-away closed their page, until the sending is over or their
+    // 5 minutes are. See clickedAway, sendingOver and sendOut.
+    @ObservationIgnored private(set) var keptUntilSent: Set<URL> = []
+    // Told before a share or a card on its way out is erased here, whatever the reason. The Mac closes a save panel that is
+    // still open for it (Mac/SaveFile.swift), so a late answer saves nothing.
+    @ObservationIgnored var fileErased: @MainActor (URL) -> Void = { _ in }
 
     init(_ services: Services,phone: PhoneActions = PhoneActions()) {
         self.services = services
         self.phone = phone
+        people.pageChanged = { [weak self] in self?.settleOpening() }
+        desk.pageChanged = { [weak self] in self?.endSteps() }
     }
     var isOpen: Bool { phase == .open }
     var showsLock: Bool { !isOpen }
     private(set) var recorded = false               // the screen is recorded, mirrored or shown elsewhere
     var showsCover: Bool { showsLock || covered || recorded }
+    private(set) var opensFile = false              // a file is being read or opened: a plain screen is in front of the list, see settleOpening
     // The cover says why, and only then: in the app switcher and behind the lock screen nobody needs the words.
     var tellsRecording: Bool { recorded && !showsLock && !covered }
     var unlockName: String { services.vault.unlockName }
@@ -652,8 +668,8 @@ struct Banner: Equatable, Sendable {
     // App life. Called by the app and its cover only.
 
     // The one place that erases every copy made for a moment, at the start, at every unlock and at every lock: a file
-    // decrypted for Apple's viewer or the share sheet, a picture handed to the share sheet, a shared entry on its way
-    // out, what the system left in the temporary folder, and on iOS the Inbox where an entry that came is put.
+    // decrypted for Apple's viewer or the share sheet, a picture handed to the share sheet, a share or a card on its way
+    // out, what the system left in the temporary folder, and on iOS the Inbox where a share or a card that came is put.
     func eraseCopies() {
         phone.eraseLeftovers()
         Leftovers.eraseCopies(in:phone.scratch())
@@ -669,11 +685,29 @@ struct Banner: Equatable, Sendable {
         covered = policy.covered
         coverChanged()
         follow(step)
+        if !covered { takeWaitingFile() }
+    }
+    // The cover has cleared (the scene is active again after Face ID): a card or share that waited is taken now, so its page
+    // or the reading screen is the first thing in front. Safe to call at any time: it does nothing when no file waits, when
+    // one is being taken, or when a page is up (that page's closing takes the next file).
+    func takeWaitingFile() {
+        guard isOpen, !covered, !people.handling, people.page == nil, !people.inbox.isEmpty else { return }
+        Task { await takeIncoming() }
+    }
+    // A plain screen ("Opening the file securely…") stands in front of the list from the unlock until the page of a file
+    // that is being read or opened is up, so the list never sits there waiting. Nothing about the file shows before the unlock.
+    // Not while a page with work keeps the file waiting (holdsWork, which says so), nor where sharing cannot work: there the
+    // file ends in a plain notice (takeIncoming).
+    func settleOpening() {
+        let now = isOpen && people.page == nil && canShare && !holdsWork && (people.reading > 0 || people.handling || !people.inbox.isEmpty)
+        if now != opensFile { opensFile = now }
     }
     // Told by the system when a recording, mirroring or AirPlay begins and ends. What was open stays open below the cover.
     func recorded(_ now: Bool) {
         guard recorded != now else { return }
         recorded = now
+        // The Recovery Key and a File Password that was shown stay covered after it ends: nobody has to remember to cover them.
+        if now { hideRecoveryKey(); backup.shown = false }
         coverChanged()
     }
     private func coverChanged() {
@@ -697,7 +731,8 @@ struct Banner: Equatable, Sendable {
         return true
     }
     func touched() { policy.touched(now()) }
-    func tick() { if !covered { follow(policy.check(now(),isOpen:isOpen)); watchCloud(); tickPin() } }        // every few seconds while in front
+    // Every few seconds while in front. A step at work is use, never idleness.
+    func tick() { if !covered { if stepRuns { touched() }; follow(policy.check(now(),isOpen:isOpen)); watchCloud(); tickPin(); if !people.inbox.isEmpty { Task { await takeIncoming() } } } }
     private func follow(_ step: LockPolicy.Step) {
         switch step {
         case .nothing: break
@@ -761,10 +796,13 @@ struct Banner: Equatable, Sendable {
         show(list)
         bin.show(trash)
         phase = .open
+        settleOpening()         // in the same update as the unlock: the list never shows before the page of a file that is coming
         pin.opened()
         policy.touched(now())
         if made { Remembered.removedHere = false; offerPin() }      // once, when the vault is made, and before iCloud is offered
         beginCloud()
+        adoptShareKeys()
+        if !people.inbox.isEmpty { Task { await takeIncoming() } }        // a card or a share that came while it was locked
     }
     // The Access PIN on the door, after Face ID or Touch ID did not open it, and in place of the Recovery Key after the faces changed.
     func open(pin typed: String) async {
@@ -820,7 +858,10 @@ struct Banner: Equatable, Sendable {
             notice = Notice(title:"TouchSafe could not start again",text:error.localizedDescription)
         }
     }
+    // What a step that waits for Face ID or Touch ID asked for is gone: the vault locked, Settings closed or its page changed.
+    func endSteps() { stepPass.end(); stepPass = StepPass() }
     func lock() {
+        endSteps()
         visit += 1
         sheetGrace = nil
         gate = nil
@@ -840,13 +881,60 @@ struct Banner: Equatable, Sendable {
         banner = nil
         notice = nil
         bin.clear()
+        settings = false            // Settings closes with whatever its pages held (forgetSettings)
         backup.lock()
         pin.lock()
-        entry.lock()
+        endPeople()                 // a share that came in, its item in the clear, and the files on their way out
         // Nothing was changed in it, so it is only a copy of what has just been put away.
         if let open = form, !open.isNew, !open.hasWork, !open.saving { form = nil }
         eraseCopies()
         if phase != .starting { phase = closed }
+        opensFile = false
+    }
+
+    // Settings, as decided on 2026-12-21. It opens only while the vault is open, so neither it nor its
+    // pages ask Face ID or Touch ID; only the steps in Ask.settingsSteps do, each time. It closes at the lock (sleep, the
+    // screen lock, the screen saver, three minutes without use, leaving the app on an iPhone or iPad), and its pages close
+    // when another app stays in front of the Mac (clickedAway). Whatever they held goes with them: a shown or typed Recovery
+    // Key, the File Password, a finished export or a file to import, a typed PIN, People with its card.
+
+    // A step of Settings at work: a Face ID or Touch ID question, iCloud, a file being made or read, a file panel, a PIN
+    // being kept, a step of People. It is use, never idleness (tick, and the Mac's Watch), and a click-away waits for it.
+    var stepRuns: Bool {
+        asking > 0 || desk.working || desk.waiting || backup.isWorking || backup.confirming || backup.picking || pin.busy || people.working || people.picking
+    }
+    // Settings closed: its pages and what they held go. The Settings list is gone already.
+    private func forgetSettings() {
+        desk.question = nil
+        hideRecoveryKey()
+        backup.lock()
+        if desk.page == .pin, !pin.offering { desk.page = nil }
+        pin.problem = nil
+        if people.page == .people { endPeople() }
+        dropKeptUntilSent()
+    }
+    // Another app came to the front of the Mac and stayed there a second (Mac/Watch.swift), with no step at work: the page of
+    // Settings in front closes with what it held, and the Settings list stays. A card the share menu is still sending stays
+    // for Mail or Messages, which come to the front themselves, until the sending is over (sendingOver), its 5 minutes are
+    // over (sendOut), Settings closes or the vault locks.
+    func clickedAway() {
+        guard isOpen, settings, !stepRuns else { return }
+        if people.page == .people, let file = people.cardFile { keptUntilSent.insert(file); people.cardFile = nil }
+        desk.closePage()
+        pin.problem = nil
+        backup.lock()
+        if people.page == .people { endPeople() }
+    }
+    // The share menu says the sending of this file is over. true: it was a card kept for it, and is erased now.
+    @discardableResult func sendingOver(_ url: URL) -> Bool {
+        guard keptUntilSent.remove(url) != nil else { return false }
+        erase(url)
+        return true
+    }
+    func dropKeptUntilSent() {
+        let files = keptUntilSent
+        keptUntilSent = []
+        for url in files { erase(url) }
     }
 
     // Items
@@ -931,7 +1019,7 @@ struct Banner: Equatable, Sendable {
     func coverAll() { uncovered = nil; revealed = nil }
     // Show and Cover. Only the page in front can uncover anything.
     func toggleCover(_ id: UUID) {
-        guard !showsCover, path.last == id, form == nil, viewing == nil, sharing == nil, !settings, bin.question == nil, entry.page == nil else { return }
+        guard !showsCover, path.last == id, form == nil, viewing == nil, sharing == nil, !settings, bin.question == nil, people.page == nil else { return }
         uncovered = uncovered == id ? nil : id
     }
 

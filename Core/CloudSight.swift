@@ -17,6 +17,8 @@ struct CloudSight: Sendable {
     // Whether it has reached iCloud. nil: iCloud does not say.
     var left: @Sendable (URL) -> Bool? = CloudSight.arrived
     var writes: @Sendable (URL) -> Bool = { _ in true }    // false: tests end the app before this write
+    // In one step that fails when the place is taken, so never over a file that came there meanwhile.
+    var move: @Sendable (URL,URL) throws -> Void = { if renamex_np($0.path,$1.path,UInt32(RENAME_EXCL)) != 0 { throw POSIXError(POSIXErrorCode(rawValue:errno) ?? .EIO) } }
 
     static let here: @Sendable (URL) -> Copy = { url in
         guard FileManager.default.fileExists(atPath:url.path) else { return .missing }
@@ -55,6 +57,10 @@ struct CloudSight: Sendable {
 
 enum CloudWords {
     static var off: String { Device.now == .mac ? "iCloud Drive is off. Turn it on in System Settings, under your name, iCloud." : "iCloud Drive is off. Turn it on in Settings, under your name, iCloud, iCloud Drive." }
+    // On the Recovery Key page until Saved. Apple Passwords opens with the device passcode, so the key would be as safe as that.
+    static var keyNotSaved: String {
+        "Not saved yet. Save it now in a password manager that has its own password, not in Apple Passwords on this \(Device.name). Anyone who knows your \(Device.name) \(Device.passcode) can open that. Without the Recovery Key nobody can open your items when all your devices are lost, not even you."
+    }
     static let late = "The Recovery Key has not arrived from iCloud Keychain yet."
     static let wrong = "That Recovery Key does not open your TouchSafe files. Nothing was changed."
     static let downloading = "iCloud is still downloading your TouchSafe files. Try again in a minute."
@@ -69,7 +75,9 @@ enum CloudWords {
     static let waits = "iCloud is still downloading this device's own file. Your changes are saved here and are sent after that."
     static let gathering = "iCloud is still bringing the files of your other devices. Your changes are saved here and are sent after that."
     // Start Over, see CloudBox.startOver
-    static let notAside = "Some TouchSafe files in iCloud could not be set aside. Nothing was erased. Try again."
+    static let notAside = "TouchSafe could not set aside what is in iCloud. Everything there is as it was, and nothing was erased. Try again."
+    static let notBack = "Start Over did not finish, and a part of what was in iCloud could not go back to its place. That part is in a folder there named Not Put Back. Nothing was erased. Choose Start Over in iCloud again."
+    static let halfAside = "Start Over stopped halfway. A part of what was in iCloud is in a folder there named Set Aside, and nothing was erased. Choose Start Over in iCloud again to finish. Until then your other devices keep their changes to themselves."
     static var behind: String { "TouchSafe in iCloud was started over on another device, with a new Recovery Key. Nothing was erased. Type the new Recovery Key to connect. Until then your changes stay on this \(Device.name)." }
     static let stillOld = "A device still uses the Recovery Key that was set aside. Open TouchSafe there and type the new Recovery Key."
     // Delete the iCloud Copy, see CloudRound.eraseCloud

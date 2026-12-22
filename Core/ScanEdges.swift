@@ -261,18 +261,25 @@ enum EdgeFinder {
         return card
     }
 
+    // The card that the looks of the camera found, measured again in another picture of the same moment, such as the photo:
+    // each side only close to where it was, so that it does not go in to the panel of a back. nil when it is not certain there.
+    static func confirmed(_ quad: CardQuad,in image: CGImage,longest: Int) -> FoundCard? {
+        guard let raster = Raster(image,longest:longest), let card = refined(quad,raster,reach:0.012,broad:false), card.isCertain else { return nil }
+        return with(card,raster)
+    }
     // Measures the four sides again. nil when it is no card after all.
     static func measured(_ quad: CardQuad,_ raster: Raster) -> FoundCard? {
         guard let first = refined(quad,raster,reach:0.045) else { return nil }
         return refined(first.quad,raster,reach:0.02) ?? first
     }
     private struct Side { var point: CGPoint, way: CGPoint, sure: CGFloat, blur: CGFloat }
-    private static func refined(_ quad: CardQuad,_ raster: Raster,reach: CGFloat) -> FoundCard? {
+    // broad: also for an edge that a moving hand made broad, which is looked for farther out and in.
+    private static func refined(_ quad: CardQuad,_ raster: Raster,reach: CGFloat,broad: Bool = true) -> FoundCard? {
         let w = CGFloat(raster.width), q = quad.scaled(w), c = q.corners, long = q.long
         guard long > 40 else { return nil }
         var sides: [Side] = []
         for i in 0..<4 {
-            guard let side = side(c[i],c[(i+1)%4],raster,reach:max(5,long*reach),long:long) else { return nil }
+            guard let side = side(c[i],c[(i+1)%4],raster,reach:max(5,long*reach),long:long,broad:broad) else { return nil }
             sides.append(side)
         }
         guard let card = card(sides,raster), zip(card.quad.scaled(w).corners,c).allSatisfy({ CardQuad.far($0,$1) < long*reach*2.5+6 }) else { return nil }
@@ -294,9 +301,9 @@ enum EdgeFinder {
     private static let samples = 36
     // Looks across the side at many places, takes the strongest step of color at each, and lays a line through most of them.
     // First for a sharp edge. A hand that moved leaves a broad one, so that is tried as well when the first is not clear.
-    private static func side(_ a: CGPoint,_ b: CGPoint,_ raster: Raster,reach: CGFloat,long: CGFloat,outermost: Bool = false) -> Side? {
+    private static func side(_ a: CGPoint,_ b: CGPoint,_ raster: Raster,reach: CGFloat,long: CGFloat,outermost: Bool = false,broad: Bool = true) -> Side? {
         guard let fine = side(a,b,raster,reach:reach,step:max(3,Int((long*0.005).rounded())),long:long,outermost:outermost) else { return nil }
-        if fine.sure >= 0.8 { return fine }
+        if fine.sure >= 0.8 || !broad { return fine }
         guard let broad = side(a,b,raster,reach:reach,step:max(6,Int((long*0.016).rounded())),long:long,outermost:outermost) else { return fine }
         return broad.sure > fine.sure+0.05 ? broad : fine
     }

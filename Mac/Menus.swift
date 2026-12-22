@@ -81,7 +81,13 @@ import AppKit
     }
     @objc func openWindow() { open() }
     // The standard panel, with the version and the build number on one line: "Version 1.5.0 (2026121902)".
-    @objc func about() { NSApp.orderFrontStandardAboutPanel(options:[.applicationVersion:AppVersion.shown,.version:""]) }
+    // It opens under the menu bar of the vault window's screen, and stays where it is while it is open.
+    @objc func about() {
+        if let window = desk.window, window.isVisible { WindowPlace.ask(from:window) } else { WindowPlace.ask(NSApp.currentEvent) }
+        let there = NSApp.windows.filter(\.isVisible)
+        NSApp.orderFrontStandardAboutPanel(options:[.applicationVersion:AppVersion.shown,.version:""])
+        for panel in NSApp.windows where panel.isVisible && !there.contains(panel) { WindowPlace.open(panel,panel.frame.size) }
+    }
     @objc func checkForUpdates() { Updates.updater?.check() }
     @objc func settings() { if desk.front == .nothing { model.settings = true } }
     @objc func lock() { model.lock(); desk.locked() }

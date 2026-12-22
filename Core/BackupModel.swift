@@ -1,9 +1,9 @@
 import Foundation
 import Observation
 
-// Export and import, as the screens see them. A page that was opened stays open behind a lock, with what was
-// typed: people leave in the middle to store the password somewhere, or to fetch it. Everything that comes from
-// the vault goes at the lock, and so does a file that was not handed over yet.
+// Export and import, as the screens see them. Like every page of Settings, a page closes at the lock with everything it
+// held: the typed File Password, the file to import, and a finished file that was not handed over yet (decided on
+// 2026-12-21). So does a click-away on the Mac (AppModel.clickedAway) and closing Settings.
 @MainActor @Observable final class BackupDesk {
     enum Page: Equatable { case export, importing }
     enum Stage: Equatable {
@@ -24,7 +24,8 @@ import Observation
     var shown = false
     var problem: String?
     fileprivate var work: Work?
-    fileprivate var confirming = false             // Face ID or Touch ID is asked before an export, once at a time
+    fileprivate(set) var confirming = false         // Face ID or Touch ID is asked before an export, once at a time
+    var picking = false                             // the system's file panel is open on the page (the view sets it)
     var isWorking: Bool { stage == .working || stage == .fetching }
 
     // Ends the work. Until its last step that leaves nothing behind.
@@ -34,11 +35,8 @@ import Observation
         if let file { try? FileManager.default.removeItem(at:file.deletingLastPathComponent()) }
         file = nil
     }
-    func lock() {
-        stop()
-        (stage,fraction,shown,problem) = (.asking,0,false,nil)
-        if password.isEmpty && source == nil { page = nil }
-    }
+    // The lock, closing Settings, or a click-away: the page closes and nothing it held stays.
+    func lock() { open(nil) }
     fileprivate func open(_ new: Page?) {
         stop()
         (page,stage,fraction,source,problem) = (new,.asking,0,nil,nil)

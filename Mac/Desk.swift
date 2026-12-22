@@ -11,7 +11,7 @@ import SwiftUI
     var leaving: Leaving?                       // the question before typed work is dropped
     var target: Target?                         // what a dragged picture is over
     enum Leaving { case form, app }
-    enum Target: Equatable { case item(UUID), form, new, entry }       // entry: a picture of the code of a shared entry
+    enum Target: Equatable { case item(UUID), form, new }
     @ObservationIgnored var rows: [UUID:CGRect] = [:]       // where the items of the list are, in the window, from its top
     @ObservationIgnored var page = CGRect.zero              // where the open item is
     @ObservationIgnored weak var searchField: NSTextField?
@@ -19,7 +19,7 @@ import SwiftUI
     @ObservationIgnored weak var openPanel: NSSavePanel?
     @ObservationIgnored var quit: () -> Void = {}
     @ObservationIgnored private var waiting: (form: UUID,arriving: Arriving)?      // a picture or file for a new item, until it is known what the item is
-    init(_ model: AppModel) { self.model = model }
+    init(_ model: AppModel) { self.model = model; model.fileErased = { FileSave.erased($0) } }
 
     // The list, as it is shown: in three groups, and only what fits the search.
     static let groups = Kind.listGroups
@@ -29,13 +29,14 @@ import SwiftUI
     var current: Item? { model.path.last.flatMap { id in model.items.first { $0.id == id } } }
 
     // What is in front of the list and the page. Nothing behind it gets a key or a click.
-    enum Front { case nothing, cover, notice, question, entry, sharing, viewer, cloud, settings, form }
+    enum Front { case nothing, cover, notice, opening, question, sharing, people, viewer, cloud, settings, form }
     var front: Front {
         if model.showsCover { return .cover }
         if model.notice != nil { return .notice }
+        if model.opensFile { return .opening }          // "Opening the file securely…": no key reaches the list behind it
         if leaving != nil || model.bin.question != nil || model.desk.question != nil { return .question }
-        if model.entry.page != nil { return .entry }
         if model.sharing != nil { return .sharing }
+        if model.people.page != nil, model.people.page != .people { return .people }      // Share, a card or a share that came
         if model.viewing != nil || model.opened != nil { return .viewer }
         if model.desk.page != nil { return .cloud }
         if model.settings { return .settings }
@@ -98,15 +99,18 @@ import SwiftUI
     // One step back, whatever is in front.
     @discardableResult func escape() -> Bool {
         switch front {
-        case .cover: return false
+        case .cover, .opening: return false
         case .notice: model.notice = nil
         case .question: stay()
-        case .entry: model.closeEntry()
         case .sharing: model.sharing = nil
+        case .people:
+            guard !model.people.working else { break }
+            switch model.people.page { case .card: model.closeCard(); case .received: model.closeReceived(); default: model.closeShare() }
         case .viewer: model.viewing = nil; model.closeFile()
         case .cloud: if !model.desk.working { if model.desk.page == .pin { if !model.pin.busy { model.closePin() } } else { model.desk.page = nil } }
         case .settings:
-            if model.backup.page == nil { model.settings = false } else if !model.backup.isWorking { model.closeBackup() }
+            if model.people.page == .people { if !model.people.working, model.people.removing == nil { model.people.step == .list ? model.closePeople() : model.go(.list) } else { model.keepPerson() } }
+            else if model.backup.page == nil { model.settings = false } else if !model.backup.isWorking { model.closeBackup() }
         case .form: closeForm()
         case .nothing:
             if !search.isEmpty { search.clear() }
@@ -142,7 +146,6 @@ import SwiftUI
     func target(at point: CGPoint) -> Target? {
         switch front {
         case .form: return model.form.map { $0.busy || $0.cutting != nil } == false ? .form : nil
-        case .entry: return [.scanning,.typing].contains(model.entry.stage) ? .entry : nil
         case .nothing:
             if let row = rows.first(where:{ id,frame in frame.contains(point) && found.contains { $0.id == id } }) { return .item(row.key) }
             return page.contains(point) && current != nil ? current.map { .item($0.id) } : .new
@@ -150,18 +153,11 @@ import SwiftUI
         }
     }
     // Where a picture goes that has no place of its own, such as a pasted one.
-    var usualTarget: Target? { front == .form || front == .entry ? target(at:.zero) : front != .nothing ? nil : current.map { .item($0.id) } ?? .new }
+    var usualTarget: Target? { front == .form ? target(at:.zero) : front != .nothing ? nil : current.map { .item($0.id) } ?? .new }
     func take(_ target: Target,_ read: @escaping @Sendable () async throws -> Arriving) async {
         guard model.isOpen else { return }
         switch target {
         case .form: break
-        case .entry:
-            // Only a picture can hold the code. A file of another kind says so and changes nothing.
-            do {
-                guard case .picture(let data) = try await read() else { model.entry.problem = "This is not a picture. Drop a picture of the code on the other screen."; return }
-                await model.entryPicture(data)
-            } catch { model.entry.problem = error.localizedDescription }
-            return
         case .item(let id): model.path = [id]; model.edit(id)
         case .new: model.add(nil)
         }

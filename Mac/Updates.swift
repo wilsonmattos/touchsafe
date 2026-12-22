@@ -179,10 +179,10 @@ enum OtherCopies {
 
     // Nothing is being typed, saved, shared, exported or brought in, and no question of this app is open.
     func free() -> Bool {
-        guard !held, NSApp.modalWindow == nil, desk.openPanel == nil, desk.model.backup.page == nil else { return false }
+        guard !held, NSApp.modalWindow == nil, desk.openPanel == nil, desk.model.backup.page == nil, desk.model.people.page == nil else { return false }
         switch desk.front {
         case .nothing, .cover, .notice, .settings: return true
-        case .question, .entry, .sharing, .viewer, .cloud, .form: return false
+        case .opening, .question, .sharing, .people, .viewer, .cloud, .form: return false
         }
     }
     // And nothing is still being sent, and no copied value is waiting to be cleared.

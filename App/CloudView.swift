@@ -126,11 +126,11 @@ private struct CloudQuestion: ViewModifier {
                         VStack(spacing:10) {
                             BigButton(question.go,kind:.plain) { Task { await model.answerCloud() } }
                             BigButton(other,kind:.plain) { model.openErase() }
-                            BigButton(question.stay) { model.desk.question = nil }
+                            BigButton(question.stay) { model.desk.question = nil }.padKey(.cancelAction)
                         }
                     } else {
                         BigButton(question.go,kind:.plain) { Task { await model.answerCloud() } }
-                        BigButton(question.stay) { model.desk.question = nil }
+                        BigButton(question.stay) { model.desk.question = nil }.padKey(.cancelAction)
                     }
                 }
             }
@@ -174,6 +174,7 @@ private struct ConnectPage: View {
     // Only on a device that is not connected and finds files that it cannot open. A connected one turns iCloud off first.
     private var mayStartOver: Bool {
         guard !busy, !model.desk.status.on else { return false }
+        if model.desk.halfAside { return finding != .off }      // to finish it, whatever is left at the top
         switch finding { case .needsPassword(let n), .asksPassword(let n): return n > 0; default: return false }
     }
     private var waits: Bool { switch finding { case .looking, .downloading: return true; default: return false } }
@@ -228,14 +229,14 @@ private struct ConnectPage: View {
         }
     }
     @ViewBuilder private var buttons: some View {
-        let later = BigButton("Not Now",kind:.plain) { model.desk.page = nil }.disabled(busy)
+        let later = BigButton("Not Now",kind:.plain) { model.desk.page = nil }.disabled(busy).padKey(.cancelAction,when:!busy)
         switch finding {
         case .looking, .downloading: later
         case .off: later; BigButton("Open Settings",symbol:"gear") { model.openSettings() }
-        case .ready: later; BigButton("Connect",symbol:"icloud",busy:busy) { Task { await model.connect(password:nil) } }
+        case .ready: later; BigButton("Connect",symbol:"icloud",busy:busy) { Task { await model.connect(password:nil) } }.padKey(.defaultAction)
         case .needsPassword, .asksPassword: later; BigButton("Connect",symbol:"icloud",busy:busy) { use(typed) }.disabled(typed.isEmpty)
-        case .nothing where other: later; BigButton("Use It",symbol:"icloud",busy:busy) { Task { await model.useThisAccount() } }
-        case .nothing: later; BigButton("Turn On",symbol:"icloud",busy:busy) { Task { await model.startCloud() } }
+        case .nothing where other: later; BigButton("Use It",symbol:"icloud",busy:busy) { Task { await model.useThisAccount() } }.padKey(.defaultAction)
+        case .nothing: later; BigButton("Turn On",symbol:"icloud",busy:busy) { Task { await model.startCloud() } }.padKey(.defaultAction)
         }
     }
     private func use(_ password: String) { if !password.isEmpty { Task { await model.connect(password:password) } } }
@@ -266,8 +267,8 @@ private struct ErasePage: View {
         .safeAreaInset(edge:.bottom,spacing:0) {
             if desk.question == nil {
                 BottomBar {
-                    if desk.erased != nil { BigButton("Done") { model.desk.page = nil } } else {
-                        BigButton("Cancel",kind:.plain) { model.desk.page = nil }.disabled(desk.working)
+                    if desk.erased != nil { BigButton("Done") { model.desk.page = nil }.padKey(.cancelAction) } else {
+                        BigButton("Cancel",kind:.plain) { model.desk.page = nil }.disabled(desk.working).padKey(.cancelAction,when:!desk.working)
                         BigButton(rest ? "Delete the Rest" : "Delete",symbol:"trash",busy:desk.working) { Task { await model.eraseCloud(rest:rest) } }
                             .disabled(!rest && desk.erase?.mayErase != true)
                     }
@@ -300,7 +301,7 @@ private struct ErasePage: View {
             if check.mayErase { Label("No other device uses iCloud now.",systemImage:"checkmark.circle").font(.title3).foregroundStyle(Theme.ink) }
             else { QuietChoice(title:"Check Again") { model.checkErase() } }
         } else {
-            HStack(spacing:12) { ProgressView(); Text("Looking at your devices in iCloud").font(.title3).foregroundStyle(Theme.soft) }.accessibilityElement(children:.combine)
+            WorkingLabel("Looking at your devices in iCloud…")
         }
     }
 }
@@ -350,10 +351,11 @@ private struct PasswordPage: View {
         ScrollView {
             VStack(alignment:.leading,spacing:20) {
                 Text("Your Recovery Key").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                Text(saved ? "It opens your items on a new device and after \(model.unlockName) was changed." : "Write it down now, or put it into a password manager. Without it nobody can open your items when all your devices are lost, not even you.")
+                Text(saved ? "It opens your items on a new device and after \(model.unlockName) was changed." : CloudWords.keyNotSaved)
                     .font(.title3).foregroundStyle(Theme.soft)
                 // The key lives in the model, so the cover that Face ID's question brings and takes away leaves it in view.
-                // Touched, it is covered again.
+                // Touched, it is covered again; it also covers itself after two or five minutes, when the screen is
+                // recorded or mirrored, and at a lock (CloudModel.hold).
                 if let key = model.desk.key, !model.showsCover {
                     Button { model.hideRecoveryKey() } label: {
                         Text(rows(key)).font(.system(.title2,design:.monospaced).weight(.semibold)).foregroundStyle(Theme.ink).multilineTextAlignment(.leading)
@@ -362,7 +364,11 @@ private struct PasswordPage: View {
                     .buttonStyle(.plain)
                     .accessibilityElement(children:.ignore)
                     .accessibilityLabel("Recovery Key").accessibilityValue(key.map(String.init).joined(separator:" ")).accessibilityHint("Covers it").accessibilityAddTraits(.isButton)
+                    .privacySensitive()
                     BigButton("Copy",symbol:"doc.on.doc",kind:.plain) { Task { await model.copyRecoveryKey() } }
+                    Text(CloudDesk.keyNote(saved:saved)).font(.body).foregroundStyle(Theme.soft)
+                } else if model.desk.waiting {
+                    WorkingLabel("Waiting for \(model.unlockName)…")
                 } else { BigButton("Show Recovery Key",symbol:"eye",kind:.plain) { Task { await model.showRecoveryKey() } } }
                 Text("It is not your Apple password.").font(.body).foregroundStyle(Theme.soft)
                 if let problem = model.desk.problem { ProblemLabel(problem) }
@@ -374,8 +380,8 @@ private struct PasswordPage: View {
         .safeAreaInset(edge:.bottom,spacing:0) {
             if model.desk.question == nil {
                 BottomBar {
-                    if saved { BigButton("Done") { model.desk.page = nil } } else {
-                        BigButton("Later",kind:.plain) { model.desk.page = nil }
+                    if saved { BigButton("Done") { model.desk.page = nil }.padKey(.cancelAction) } else {
+                        BigButton("Later",kind:.plain) { model.desk.page = nil }.padKey(.cancelAction)
                         BigButton("Saved",symbol:"checkmark",busy:model.desk.working) { Task { await model.passwordIsSaved() } }
                     }
                 }
@@ -402,12 +408,13 @@ private struct DevicesPage: View {
             VStack(alignment:.leading,spacing:0) {
                 Text("Devices").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 Text("Remove a device only when you do not use it anymore.").font(.title3).foregroundStyle(Theme.soft).padding(.top,6).padding(.bottom,20)
+                if model.desk.devices.isEmpty, model.desk.loading { WorkingLabel("Looking at your devices in iCloud…").padding(.bottom,16) }
                 ForEach(model.desk.devices) { device in
                     VStack(alignment:.leading,spacing:12) {
                         if device.isThis, renaming { field } else {
                             VStack(alignment:.leading,spacing:2) {
                                 Text(device.name).font(.title3.weight(.semibold))
-                                Text(device.isThis ? "This device" : seen(device)).font(.body).foregroundStyle(Theme.soft)
+                                Text(device.isThis ? "This device" : device.seen).font(.body).foregroundStyle(Theme.soft)
                             }
                             .accessibilityElement(children:.combine)
                         }
@@ -431,9 +438,9 @@ private struct DevicesPage: View {
             if model.desk.question == nil {
                 BottomBar {
                     if renaming {
-                        BigButton("Cancel",kind:.plain) { (renaming,typing) = (false,false); model.desk.problem = nil }.disabled(model.desk.working)
+                        BigButton("Cancel",kind:.plain) { (renaming,typing) = (false,false); model.desk.problem = nil }.disabled(model.desk.working).padKey(.cancelAction,when:!model.desk.working)
                         BigButton("Save",symbol:"checkmark",busy:model.desk.working) { save() }.disabled(DeviceLabel.tidy(typed) == nil)
-                    } else { BigButton("Done") { model.desk.page = nil } }
+                    } else { BigButton("Done") { model.desk.page = nil }.padKey(.cancelAction) }
                 }
             }
         }
@@ -457,7 +464,6 @@ private struct DevicesPage: View {
         guard renaming, !model.desk.working else { return }
         Task { if await model.renameDevice(typed) { (renaming,typing) = (false,false) } }
     }
-    private func seen(_ device: KnownDevice) -> String { device.lastSeen.map { "Last used \($0.formatted(date:.abbreviated,time:.omitted))" } ?? "Not in iCloud right now" }
 }
 
 private struct CopiesPage: View {
@@ -468,19 +474,19 @@ private struct CopiesPage: View {
         ScrollView {
             VStack(alignment:.leading,spacing:0) {
                 Text(open.map { day($0) } ?? "Daily Backups").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                Text(open == nil ? "One for each day with changes, the last 30. Open one to take an item back." : "Touch an item to put it back into your list.").font(.title3).foregroundStyle(Theme.soft).padding(.top,6).padding(.bottom,20)
+                Text(open == nil ? "One for each day with changes, the last 30. Open one to bring an item back." : "Touch an item to bring it back into your list.").font(.title3).foregroundStyle(Theme.soft).padding(.top,6).padding(.bottom,20)
                 if let problem = model.desk.problem { ProblemLabel(problem).padding(.bottom,16) }
                 if let copy = open {
                     let gone = items.filter { item in !model.items.contains { $0.id == item.id } }
                     if gone.isEmpty { Text("Everything in this backup is in your list.").font(.title3) } else { list(gone.map { ($0.id.uuidString,$0.shownTitle,$0.kind.title) }) { id in if let item = gone.first(where:{ $0.id.uuidString == id }) { Task { await model.bring(item,from:copy) } } } }
-                } else if model.desk.copies.isEmpty { Text("There is no daily backup yet.").font(.title3) } else {
+                } else if model.desk.copies.isEmpty { if model.desk.loading { WorkingLabel("Looking for daily backups in iCloud…") } else { Text("There is no daily backup yet.").font(.title3) } } else {
                     list(model.desk.copies.map { ($0.id,day($0),nil) }) { id in if let copy = model.desk.copies.first(where:{ $0.id == id }) { Task { items = await model.items(in:copy) ?? []; open = copy } } }
                 }
             }
             .fixedSize(horizontal:false,vertical:true).page()
         }
         .paper()
-        .safeAreaInset(edge:.bottom,spacing:0) { BottomBar { if open != nil { BigButton("Back",kind:.plain) { open = nil } }; BigButton("Done",busy:model.desk.working) { model.desk.page = nil } } }
+        .safeAreaInset(edge:.bottom,spacing:0) { BottomBar { if open != nil { BigButton("Back",kind:.plain) { open = nil }.padKey(.cancelAction) }; BigButton("Done",busy:model.desk.working) { model.desk.page = nil }.padKey(.cancelAction,when:open == nil) } }
     }
     private func list(_ rows: [(id: String,title: String,detail: String?)],_ action: @escaping (String) -> Void) -> some View {
         VStack(spacing:0) { ForEach(rows,id:\.id) { row in if row.id != rows.first?.id { Hairline().padding(.leading,16) }; CloudLine(title:row.title,detail:row.detail) { action(row.id) } } }.slab()

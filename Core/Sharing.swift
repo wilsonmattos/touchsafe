@@ -64,7 +64,7 @@ enum Leftovers {
     // What TouchSafe itself put into its folder for a moment, by name. The rest of the folder may be in use, such as an
     // export on its way, and in tests the folder is shared with other programs.
     static func eraseCopies(in scratch: URL) {
-        for name in (try? FileManager.default.contentsOfDirectory(atPath:scratch.path)) ?? [] where name.hasPrefix(FileCopies.prefix) || name.hasPrefix(EntryFile.folderPrefix) {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath:scratch.path)) ?? [] where name.hasPrefix(FileCopies.prefix) || name.hasPrefix(ShareRules.folderPrefix) {
             try? FileManager.default.removeItem(at:scratch.appendingPathComponent(name))
         }
     }
@@ -73,7 +73,7 @@ enum Leftovers {
             try? FileManager.default.removeItem(at:folder.appendingPathComponent(name))
         }
     }
-    // Where iOS puts a copy of a file that is opened in TouchSafe from AirDrop, Mail or Files: a shared entry, still
+    // Where iOS puts a copy of a file that is opened in TouchSafe from AirDrop, Mail or Files: a card or a share, still
     // sealed. It goes as soon as it was read, and at every start and lock with the rest. A Mac hands over the person's
     // own file where it lies, and that one is theirs.
     static var inbox: URL? {
@@ -98,4 +98,12 @@ enum Leftovers {
         guard let inbox = inbox?.standardizedFileURL.resolvingSymlinksInPath().path else { return }
         if file.standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix(inbox+"/") { try? FileManager.default.removeItem(at:file) }
     }
+}
+
+extension AppModel {
+    // How the app lets a share panel go that has reported the end (App/FileSheet.swift). AirDrop reports when the person
+    // closes it, so it is usually on its way out already: it is waited for, never cut short. One that is still up slides
+    // down. Never without the slide.
+    enum PanelLeave: Equatable { case already, waitForIt, slideDown }
+    static func panelLeave(up: Bool,leaving: Bool) -> PanelLeave { leaving ? .waitForIt : up ? .slideDown : .already }
 }

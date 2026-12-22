@@ -21,6 +21,7 @@ actor VaultVisit: VaultSession {
         try offMain()
         let json = disk == nil ? nil : try DeviceVault.contents(envelope,key:key)
         var kept = Kept(body:try json.map(DeviceVault.body) ?? VaultBody(),disk:disk)
+        if disk != nil { kept.body.sharing = DeviceVault.people(in:folder,envelope:envelope,key:key) }
         DeviceVault.tidy(kept.body,in:folder,expecting:disk)
         upkeep = VaultUpkeep(folder:folder,envelope:envelope,key:key,clock:clock,note:note)
         upkeep.open(&kept,old:json.map(OldVault.fits) ?? false)

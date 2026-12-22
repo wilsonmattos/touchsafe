@@ -49,10 +49,18 @@ import AppKit
         Screen(name:"share",scenario:.mixed) { o in o.model.path = [first(o).id]; o.model.sharing = .which(first(o).id) },
         Screen(name:"share-word",scenario:.mixed) { o in o.model.sharing = .tell(item:first(o).id,photo:first(o).photos[0].id) },
         Screen(name:"share-ways",scenario:.mixed) { o in if let jpeg = try? await o.model.photo(first(o).photos[0].id), let packet = Packet(jpeg,name:"Card front") { o.model.sharing = .sheet(packet) } },
-        Screen(name:"entry",scenario:.full) { o in await o.model.showEntry(.entry) },
-        Screen(name:"entry-code",scenario:.full) { o in await o.model.showEntry(.entryCode) },
-        Screen(name:"entry-scan",scenario:.full) { o in await o.model.showEntry(.entryScan) },
-        Screen(name:"entry-preview",scenario:.full) { o in await o.model.showEntry(.entryPreview) },
+        Screen(name:"people",scenario:.full) { o in await o.model.showPeople(.people) },
+        Screen(name:"people-code",scenario:.full) { o in await o.model.showPeople(.myCode); await o.until("the code") { o.model.people.card != nil } },
+        Screen(name:"people-card",scenario:.full) { o in await o.model.showPeople(.cardWords); await o.until("the words") { !o.model.people.checkWords.isEmpty } },
+        Screen(name:"people-send",scenario:.full) { o in await o.model.showPeople(.sendCard); await o.until("the card") { o.model.people.cardFile != nil } },
+        Screen(name:"people-saved",scenario:.full) { o in
+            await o.model.showPeople(.cardSent); await o.until("the reply") { o.model.people.cardFile != nil }
+            if let file = o.model.people.cardFile { o.model.cardReported(file,.saved) }
+        },
+        Screen(name:"people-sent",scenario:.full) { o in await o.model.showPeople(.shareSent); await o.until("the share") { o.model.people.outgoing != nil } },
+        Screen(name:"people-share",scenario:.full) { o in await o.model.showPeople(.shareItem) },
+        Screen(name:"people-received",scenario:.full) { o in await o.model.showPeople(.received) },
+        Screen(name:"people-opening",scenario:.full) { o in await o.model.showPeople(.openingFile) },
         Screen(name:"settings",scenario:.mixed) { o in o.model.settings = true },
         Screen(name:"settings-about",scenario:.mixed) { o in
             AppVersion.demo = ["CFBundleShortVersionString":"1.5.0","CFBundleVersion":"2026121902"]; o.model.settings = true; await o.settle()
@@ -80,12 +88,12 @@ import AppKit
         Screen(name:"cloud-ready",scenario:.mixed,go:{ o in o.model.desk.page = .connect },sky:.ready),
         Screen(name:"cloud-typed",scenario:.mixed,go:{ o in o.model.desk.page = .connect },sky:.typed),
         Screen(name:"cloud-password",scenario:.mixed,go:{ o in o.model.settings = true; o.model.desk.page = .password },sky:.unsaved),
-        Screen(name:"cloud-devices",scenario:.mixed,go:{ o in o.model.openDevices(); await o.until("the devices") { o.model.desk.page == .devices } },sky:.on),
+        Screen(name:"cloud-devices",scenario:.mixed,go:{ o in o.model.openDevices(); await o.until("the devices") { o.model.desk.page == .devices && !o.model.desk.loading } },sky:.on),
         Screen(name:"cloud-remove",scenario:.mixed,go:{ o in
-            o.model.openDevices(); await o.until("the devices") { o.model.desk.page == .devices }
+            o.model.openDevices(); await o.until("the devices") { o.model.desk.page == .devices && !o.model.desk.loading }
             if let other = o.model.desk.devices.first(where:{ !$0.isThis && $0.lastSeen != nil }) { o.model.desk.question = .remove(other) }
         },sky:.on),
-        Screen(name:"cloud-copies",scenario:.mixed,go:{ o in o.model.openCopies(); await o.until("the copies") { o.model.desk.page == .copies } },sky:.on),
+        Screen(name:"cloud-copies",scenario:.mixed,go:{ o in o.model.openCopies(); await o.until("the copies") { o.model.desk.page == .copies && !o.model.desk.loading } },sky:.on),
         Screen(name:"cloud-off",scenario:.mixed,go:{ o in o.model.desk.question = .off },sky:.on),
         Screen(name:"cloud-erase",scenario:.mixed,go:{ o in o.model.openErase(); await o.until("the check") { o.model.desk.erase != nil } },sky:.on),
         Screen(name:"cloud-erase-free",scenario:.mixed,go:{ o in o.model.openErase(); await o.until("the check") { o.model.desk.erase != nil } },sky:.alone),
@@ -118,7 +126,9 @@ import AppKit
         Screen(name:"largest-edit",scenario:.mixed,go:{ o in o.model.edit(first(o).id) },step:5),
         Screen(name:"cloud-note",scenario:.mixed,go:{ o in await o.until("the note") { o.model.desk.status.problem != nil } },sky:.offline),
         Screen(name:"small-card",scenario:.mixed,go:{ o in o.model.path = [first(o).id] },size:NSSize(width:740,height:520)),
-        Screen(name:"small-edit",scenario:.mixed,go:{ o in o.model.edit(first(o).id) },size:NSSize(width:740,height:520))
+        Screen(name:"small-edit",scenario:.mixed,go:{ o in o.model.edit(first(o).id) },size:NSSize(width:740,height:520)),
+        Screen(name:"small-people",scenario:.full,go:{ o in await o.model.showPeople(.shareSent); await o.until("the share") { o.model.people.outgoing != nil } },size:NSSize(width:740,height:520)),
+        Screen(name:"largest-people",scenario:.full,go:{ o in await o.model.showPeople(.shareSent); await o.until("the share") { o.model.people.outgoing != nil } },step:5)
     ]
     static func take(_ folder: URL,only: String?) async {
         try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)

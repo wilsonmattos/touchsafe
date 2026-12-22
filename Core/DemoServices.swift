@@ -30,7 +30,10 @@ enum DemoScreen: String, CaseIterable, Sendable {
     case pin, pinSetup, pinOn                                       // the Access PIN: on the door, offered, and in Settings. With -pin YES it is set
     case express, abroad                                            // with -demo every: the American Express with a PIN, the account abroad. Others by -kind
     case file, fileShare, fileChoices                               // a file in Apple's viewer, its share sheet, and its choices in the form (-demo mixed)
-    case entry, entryCode, entryScan, entryPreview                  // Share Entry: what goes, the code, and on the other device, see EntryModel.swift
+    case people, peopleAdd, myCode, sendCard, person                // Settings, People: the list, Add Person, the code, the card on its way, a person. -people NO: nobody
+    case cardWords, replyWords, cardSent                            // a card that came: its 6 words, a card sent back, and after Send Your Card Back
+    case shareItem, shareSent, received, stranger, expired          // Share on an item, the file on its way, and shares that came in, see DemoSharing.swift
+    case openingFile                                                // the plain screen while a file that opened the app is read
 }
 
 // Set with launch arguments: -demo full -screen item
@@ -180,8 +183,8 @@ extension Services {
         // -fresh YES: without what an earlier run left in the folder.
         case .device, .files:
             if UserDefaults.standard.bool(forKey:"fresh") { try? FileManager.default.removeItem(at:DeviceVaultService.usualFolder) }
-            return Services(vault:scenario == .device ? DeviceVaultService() : DeviceVaultService(check:.demoKey,note:.none,pins:PinGuard(chip:DemoChip().chip,store:DemoPinStore().store)),pictures:ImagePictureCleaner())
-        default: return Services(vault:DemoVault(scenario),pictures:ImagePictureCleaner(),cloud:DemoCloud(sky:Demo.sky))
+            return Services(vault:scenario == .device ? DeviceVaultService() : DeviceVaultService(check:.demoKey,note:.none,pins:PinGuard(chip:DemoChip().chip,store:DemoPinStore().store)),pictures:ImagePictureCleaner(),share:DemoSharing.this)
+        default: return Services(vault:DemoVault(scenario),pictures:ImagePictureCleaner(),cloud:DemoCloud(sky:Demo.sky),share:DemoSharing.this)
         }
     }
 }
@@ -202,6 +205,7 @@ extension DeviceCheck {
 final class DemoVault: VaultService, @unchecked Sendable {
     private let lock = NSLock(), scenario: DemoScenario
     private var saved: VaultBody?
+    private var book = DemoSharing.book          // People, in memory
     private var pictures: [UUID:Data] = [:]
     private var problem: LockProblem?
     private var waits: Bool
@@ -253,11 +257,11 @@ final class DemoVault: VaultService, @unchecked Sendable {
         lock.withLock { proved = true }             // a right PIN trusts the new face, as the Recovery Key does
         return try handOut()
     }
-    func setPin(_ pin: String,for session: any VaultSession) async throws {
+    func setPin(_ pin: String,for session: any VaultSession,asking reason: Ask,while pass: StepPass) async throws {
         try? await Task.sleep(for:.seconds(0.3))
-        try pins.set(pin,key:SymmetricKey(size:.bits256),header:Self.header)
+        try pass.run { try pins.set(pin,key:SymmetricKey(size:.bits256),header:Self.header) }
     }
-    func turnOffPin() async throws { try pins.turnOff() }
+    func turnOffPin(while pass: StepPass) async throws { try pass.run { try pins.turnOff() } }
     func confirm(_ reason: String) async throws { await DemoFaceSheet.ask() }
     func stillKnown() async throws {}                       // the faces of the simulator never change while it is open
 
@@ -274,6 +278,11 @@ final class DemoVault: VaultService, @unchecked Sendable {
             done(); saved = next
             return next.list
         }
+    }
+    // One step on People, as the real vault takes it. The clock is the real one, so a made-up share opens.
+    fileprivate var people: SharingBook { lock.withLock { book } }
+    fileprivate func sharing<T: Sendable>(_ work: (SharingBook,UUID,Int) throws -> (T,SharingBook)) throws -> T {
+        try lock.withLock { let (answer,next) = try work(book,DemoSharing.device,Int(Date().timeIntervalSince1970)); book = next; return answer }
     }
     fileprivate func photo(_ id: UUID) throws -> Data {
         if scenario == .lostPhoto || Demo.plain { throw PictureEdit.Unreadable() }
@@ -303,6 +312,8 @@ private actor DemoSession: VaultSession {
         return .demo
     }
     func importing(_ file: ExportContents,_ progress: Export.Progress) throws -> Imported { throw LockProblem.notNow }
+    func people() -> SharingBook { vault.people }
+    func sharing<T: Sendable>(_ work: @escaping @Sendable (SharingBook,UUID,Int) throws -> (T,SharingBook)) throws -> T { try vault.sharing(work) }
 }
 
 enum DemoPictures {

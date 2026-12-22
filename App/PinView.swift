@@ -98,7 +98,7 @@ struct PinPage: View {
                         PinField(title:changing ? "New Access PIN" : "Access PIN",text:$first) { spot = .two }.focused($spot,equals:.one)
                         PinField(title:"The same PIN again",text:$again,done:save).focused($spot,equals:.two)
                     }
-                    words("After \(PinGuard.firstWait) wrong tries TouchSafe makes you wait. After \(PinGuard.limit) the PIN is turned off until \(model.unlockName) opens your items again.")
+                    words("After \(PinGuard.firstWait) wrong tries TouchSafe makes you wait. After \(PinGuard.limit) the PIN is turned off until \(model.unlockName) opens your items again. The PIN stays on this \(Device.name) and never goes to iCloud.")
                 } else {
                     words("Your Access PIN is on. It opens TouchSafe on this \(Device.name) when \(model.unlockName) does not recognize you or cannot be used right now. With iCloud on it also opens TouchSafe after your \(model.unlockName) was changed, as the Recovery Key does.")
                     BigButton("Change Access PIN",symbol:"circle.grid.3x3",kind:.plain) { (changing,first,again) = (true,"","") ; model.pin.problem = nil }
@@ -115,9 +115,9 @@ struct PinPage: View {
         .safeAreaInset(edge:.bottom,spacing:0) {
             BottomBar {
                 if asking {
-                    BigButton(model.pin.offering ? "Not Now" : "Cancel",kind:.plain) { if changing { changing = false; model.pin.problem = nil } else { model.closePin() } }
+                    BigButton(model.pin.offering ? "Not Now" : "Cancel",kind:.plain) { if changing { changing = false; model.pin.problem = nil } else { model.closePin() } }.padKey(.cancelAction,when:!asksOff)
                     BigButton("Save",symbol:"checkmark",busy:model.pin.busy,action:save).disabled(first.isEmpty || again.isEmpty)
-                } else { BigButton("Done") { model.closePin() } }
+                } else { BigButton("Done") { model.closePin() }.padKey(.cancelAction,when:!asksOff) }
             }
         }
         .question("Turn off the Access PIN?","Then only \(model.unlockName) opens TouchSafe on this \(Device.name). You can set a new PIN at any time.",shown:$asksOff,stay:"Keep It",go:"Turn Off") {

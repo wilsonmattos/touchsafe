@@ -467,7 +467,13 @@ extension VaultVisit {
     }
     // A file of another device is new or changed, a photo arrived, or something waits to be sent.
     func cloudHasNews() async -> Bool {
-        guard let box = cloudBox, goes, memory.running == nil, !memory.behind, let shelf = await box.look(wait:0) else { return false }      // behind: only the person can change it
+        guard let box = cloudBox, goes, memory.running == nil else { return false }
+        // Behind: only the person can change it, or the device that started over, when it put everything back.
+        if memory.behind {
+            guard let own = body.own.secret?.salt else { return false }
+            return await !box.setAside().salts.contains(own)
+        }
+        guard let shelf = await box.look(wait:0) else { return false }
         if memory.otherAccount || memory.sight == nil { return body.belongs(to:shelf.account) || !memory.otherAccount }
         let names = shelf.names.filter { CloudName.device(in:$0) != nil }, stamps = await box.stamps(names)
         if Set(names) != Set(memory.files.keys) || names.contains(where:{ stamps[$0] != memory.files[$0]?.stamp }) { return true }
@@ -488,7 +494,9 @@ extension VaultVisit {
             + others.map(known).sorted { ($0.name,$0.id.uuidString) < ($1.name,$1.id.uuidString) }
     }
     private func known(_ id: UUID) -> KnownDevice {
-        KnownDevice(id:id,name:body.deviceName(id) ?? "Another device",isThis:false,lastSeen:memory.sight?.news(id).flatMap { $0.last > 0 ? Date(timeIntervalSince1970:TimeInterval($0.last*86_400)) : nil })
+        let news = memory.sight?.news(id)
+        return KnownDevice(id:id,name:body.deviceName(id) ?? "Another device",isThis:false,lastSeen:news.flatMap { $0.last > 0 ? Date(timeIntervalSince1970:TimeInterval($0.last*86_400)) : nil },
+                           off:news?.off == true)
     }
     // The name of this device, also while iCloud is off. Its next file carries it to the others.
     func rename(_ name: String) async throws {

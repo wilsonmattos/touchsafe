@@ -34,7 +34,9 @@ protocol CloudService: Sendable {
     func turnOn() async throws -> (secret: CloudSecret,made: Bool)?
     // For somebody who lost the Recovery Key: every TouchSafe file in iCloud is moved into a folder of its own, byte for
     // byte, and a new Recovery Key is made. Nothing is erased. Changes nothing in the vault, see VaultSession.startedOver.
-    func startOver() async throws -> CloudSecret
+    // Then the new key is kept there, or undoStartOver puts everything back. `pass`: once it ended, nothing is begun.
+    func startOver(while pass: StepPass) async throws -> CloudSecret
+    func undoStartOver() async throws
     // A new Recovery Key for Change Recovery Key, see VaultSession.changeKey. Changes nothing by itself.
     func newKey() async throws -> CloudSecret
 }
@@ -112,6 +114,12 @@ struct KnownDevice: Identifiable, Equatable, Sendable {
     let id: UUID, name: String              // "iPhone", or "Another device"
     let isThis: Bool
     let lastSeen: Date?                     // to the day. nil: it has no file in iCloud right now
+    var off = false                         // its last word in iCloud says that iCloud was turned off there
+    // What Settings, Devices says under its name
+    var seen: String {
+        if off { return "iCloud is off there" }
+        return lastSeen.map { "Last used \($0.formatted(date:.abbreviated,time:.omitted))" } ?? "Not in iCloud right now"
+    }
     // Deleted pictures that it has not downloaded can be lost when somebody removes it too early.
     func wasUsedLately(_ now: Date) -> Bool { lastSeen.map { now.timeIntervalSince($0) < 30*86_400 } ?? false }
 }
@@ -157,13 +165,18 @@ extension VaultSession {
     func eraseRest() async throws -> Erased { throw Problem("iCloud is not available here.") }
 }
 
+extension CloudService {
+    func startOver() async throws -> CloudSecret { try await startOver(while:StepPass()) }
+    func undoStartOver() async throws {}
+}
+
 // A build or a test without iCloud
 struct NoCloud: CloudService {
     var isThere: Bool { false }
     func search(_ own: Data?) -> AsyncStream<CloudFinding> { AsyncStream { $0.yield(.off); $0.finish() } }
     func join(password: String?,_ own: Data?) async throws -> CloudSecret { throw Problem("iCloud is not available here.") }
     func turnOn() async throws -> (secret: CloudSecret,made: Bool)? { throw Problem("iCloud is not available here.") }
-    func startOver() async throws -> CloudSecret { throw Problem("iCloud is not available here.") }
+    func startOver(while pass: StepPass) async throws -> CloudSecret { throw Problem("iCloud is not available here.") }
     func newKey() async throws -> CloudSecret { throw Problem("iCloud is not available here.") }
 }
 

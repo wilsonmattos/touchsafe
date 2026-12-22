@@ -2,7 +2,7 @@ import Foundation
 
 // What is inside the vault file, see Design/PHOTOS.md and Design/FORMAT.md. As saved:
 //
-//   { format, reader, device, seen, good: [photo ID], away: [device], accepted: [share ID], names: { device: name },
+//   { format, reader, device, seen, good: [photo ID], away: [device], names: { device: name },
 //     labels: { device: { name, count } }, removed: [ { device, by: { device, count }, seen } ],
 //     items: [ { id, text: [change], place: [change], answered: [[photo ID]],
 //                photos: [ { id, key, size, width, height, added, was: [photo ID], state: [change] } ] } ],
@@ -224,7 +224,7 @@ struct VaultBody: Equatable, Sendable {
     var seen: Seen = [:]            // every change that is in here or was replaced here
     var items: [Record] = []
     var good: Set<UUID> = []        // photos deleted for good. Only a person adds to it, and nothing leaves it
-    var accepted: Set<UUID> = []    // shared entries added here, see EntryFile.swift. Each is added once, on every device. Nothing leaves it
+    var sharing = SharingBook()     // People, see Core/ShareVault.swift. In people.v1 beside the vault, never in its JSON
     var away: Set<UUID> = []        // device names that nobody waits for: removed by a person, or given up for a new name
     var names: [UUID:String] = [:]  // what each device calls itself, such as "iPad". For versions before `labels`, which comes first
     var labels: [UUID:GivenName] = [:]  // the same with how often the device renamed itself, see GivenName
@@ -431,7 +431,6 @@ extension VaultBody {
         seen = try parts.take("seen",Change.seen)
         good = try parts.take("good",\.idSet)
         away = try parts.takeIfThere("away",\.idSet) ?? []
-        accepted = try parts.takeIfThere("accepted",\.idSet) ?? []
         names = try parts.takeIfThere("names") { json in
             try json.fields?.reduce(into:[:]) { all,each in
                 guard let id = UUID(uuidString:each.key), let name = each.value.string else { throw Parts.Unreadable() }
@@ -457,7 +456,6 @@ extension VaultBody {
     var json: JSON {
         var known = Format.numbers(reader).merging(["device":.id(device),"seen":Change.json(seen),"good":.ids(good),"own":own.json,"items":.list(items.map(\.json)+strange)]) { $1 }
         if !away.isEmpty { known["away"] = .ids(away) }
-        if !accepted.isEmpty { known["accepted"] = .ids(accepted) }
         if !names.isEmpty { known["names"] = .object(Dictionary(uniqueKeysWithValues:names.map { ($0.key.uuidString,.text($0.value)) })) }
         if !labels.isEmpty { known["labels"] = .object(Dictionary(uniqueKeysWithValues:labels.map { ($0.key.uuidString,.object(["name":.text($0.value.name),"count":.int($0.value.count)])) })) }
         if !removals.isEmpty { known["removed"] = .list(removals.map { .object(["device":.id($0.device),"by":$0.mark.json,"seen":Change.json($0.seen)]) }) }

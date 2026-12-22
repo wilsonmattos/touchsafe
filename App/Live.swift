@@ -12,7 +12,7 @@ extension Services {
         if Demo.quiet { made.text = QuietReader() }
         return made
         #else
-        return Services(vault:DeviceVaultService(cloud:.live),pictures:ImagePictureCleaner(),cloud:CloudBox.live)
+        return Services(vault:DeviceVaultService(cloud:.live,share:ShareDevice.live),pictures:ImagePictureCleaner(),cloud:CloudBox.live,share:ShareDevice.live)
         #endif
     }
 }

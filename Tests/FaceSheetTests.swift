@@ -17,8 +17,8 @@ private final class Sheeted: VaultService, @unchecked Sendable {
     func clearLockout() async throws {}
     func setAside() async throws {}
     func pinState() async -> PinState { await inner.pinState() }
-    func setPin(_ pin: String,for session: any VaultSession) async throws { try await inner.setPin(pin,for:session) }
-    func turnOffPin() async throws { try await inner.turnOffPin() }
+    func setPin(_ pin: String,for session: any VaultSession,asking reason: Ask,while pass: StepPass) async throws { try await inner.setPin(pin,for:session,asking:reason,while:pass) }
+    func turnOffPin(while pass: StepPass) async throws { try await inner.turnOffPin(while:pass) }
     func stillKnown() async throws {}
     func confirm(_ reason: String) async throws {
         asked.append(reason)

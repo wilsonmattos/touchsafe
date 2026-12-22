@@ -19,30 +19,29 @@ import AppKit
         menus = Menus(desk)
         super.init()
     }
-    func applicationWillFinishLaunching(_ note: Notification) { Updates.start(desk); NSApp.mainMenu = menus.bar() }
+    func applicationWillFinishLaunching(_ note: Notification) { WindowPlace.ask(typed:false); Updates.start(desk); NSApp.mainMenu = menus.bar() }
     func applicationDidFinishLaunching(_ note: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
         window.delegate = self
-        window.center()
-        window.setFrameAutosaveName("TouchSafe")
-        menus.open = { [weak self] in self?.open() }
+        menus.open = { [weak self] in WindowPlace.ask(NSApp.currentEvent); self?.open() }
         desk.quit = { NSApp.terminate(nil) }
         watch.inFront = { [weak window] in NSApp.isActive && window?.isVisible == true && window?.isMiniaturized == false }
         watch.start()
-        window.makeKeyAndOrderFront(nil)
+        window.open()
         NSApp.activate()
         Task { await model.start() }
     }
     private func open() {
-        window.deminiaturize(nil)
-        window.makeKeyAndOrderFront(nil)
+        window.open()
         NSApp.activate()
         if NSApp.isActive { watch.back() }
     }
     func applicationDidBecomeActive(_ note: Notification) { if window.isVisible, !window.isMiniaturized { watch.back() }; window.stage.show() }
     func applicationWillResignActive(_ note: Notification) { watch.otherAppInFront(); window.stage.show() }
     func applicationDidHide(_ note: Notification) { watch.left() }
-    func applicationShouldHandleReopen(_ app: NSApplication,hasVisibleWindows visible: Bool) -> Bool { if !visible { open() }; return true }
+    func applicationWillUnhide(_ note: Notification) { WindowPlace.askLatest(); window.place() }
+    func applicationDidChangeScreenParameters(_ note: Notification) { window.displaysChanged() }
+    func applicationShouldHandleReopen(_ app: NSApplication,hasVisibleWindows visible: Bool) -> Bool { if !visible { WindowPlace.askLatest(); open() }; return true }
     // Before macOS draws the small window of the Dock.
     func windowWillMiniaturize(_ note: Notification) { watch.left(); window.stage.show(); window.miniwindowImage = NSApp.applicationIconImage }
     func windowDidDeminiaturize(_ note: Notification) { if NSApp.isActive { watch.back() } }
@@ -52,6 +51,7 @@ import AppKit
     // Typed work is not lost by a slip of the hand, and a save is not cut off.
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
         if let form = model.form, form.hasWork, !form.saving {
+            WindowPlace.askLatest()
             open()
             desk.leaving = .app
             return .terminateCancel
@@ -67,9 +67,10 @@ import AppKit
         return .terminateLater
     }
     func applicationWillTerminate(_ note: Notification) { watch.stop(); model.lock() }
-    // A shared entry, from AirDrop, Finder or Mail. It waits behind the lock for the next unlock.
+    // A card or a share, from AirDrop, Finder or Mail: read where it lies and left there. It opens once the vault is open.
     func application(_ app: NSApplication,open urls: [URL]) {
-        for url in urls where url.pathExtension.lowercased() == EntryFile.fileEnding { model.entryArrived(url) }
+        WindowPlace.ask(typed:false)
         open()
+        for url in urls where [ShareRules.shareExtension,ShareRules.cardExtension].contains(url.pathExtension.lowercased()) { model.receive(url) }
     }
 }

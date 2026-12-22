@@ -8,7 +8,7 @@ Each of these scripts finds Xcode in `/Applications/Xcode.app`, or the one that 
 
 ### The logic: `bash test.sh`
 
-Compiles everything in `Core/` with the tests in `Tests/` into one program and runs it on the Mac, without a phone or a simulator. More than 300 tests cover the vault file and saving, pictures and their sealing, files and their sealing in pieces, cleaning and cutting pictures, the scan frame and pages made into a PDF, reading cards, licenses, passports, checks, registrations, insurance and membership cards, the PIN and the Social Security number, Share Entry, search and pills, copying, the Trash and Delete for Good, iCloud and how devices combine their changes, conflicts, daily backups, export and import, locking, the face check, and the vault of the first test build.
+Compiles everything in `Core/` with the tests in `Tests/` into one program and runs it on the Mac, without a phone or a simulator. More than 300 tests cover the vault file and saving, pictures and their sealing, files and their sealing in pieces, cleaning and cutting pictures, the scan frame and pages made into a PDF, reading cards, licenses, passports, checks, registrations, insurance and membership cards, the PIN and the Social Security number, sharing with a person (keys, cards, the 6 words, People, shares and their pages), search and pills, copying, the Trash and Delete for Good, iCloud and how devices combine their changes, conflicts, daily backups, export and import, locking, the face check, and the vault of the first test build.
 
 - Every test name starts with a number, such as `T-65`. `bash test.sh T-65` runs only the tests with that number and fails when there are none.
 - The program runs in a scratch home folder of its own. Settings are kept in memory. No test reaches the real home folder, Keychain, iCloud, clipboard or network, and two tests (`T-16`) check exactly that, down to the bytes of the test program.
@@ -43,7 +43,7 @@ Checks what nobody should have to remember. `bash check.sh <word>...` runs only 
 
 ### The Mac app: `bash Mac/test.sh`
 
-Builds the Mac app with its tests and runs its window off the screen with invented cards: the keys and pills, dropping pictures, the menus, locking when the Mac sleeps, its screen locks or the window goes, the marks on a copy, the update settings and menu line with a stand-in updater, and that every screen opens. No vault, Keychain, iCloud or clipboard of this Mac is touched. `bash Mac/test.sh T-162` runs only one number. `bash Mac/test.sh pictures <folder>` draws every screen, light and dark, into a folder.
+Builds the Mac app with its tests and runs its window off the screen with invented cards: the keys and pills, dropping pictures, the menus, locking when the Mac sleeps, its screen locks or the window goes, the marks on a copy, the update settings and menu line with a stand-in updater, sending and saving a card or a share with stand-ins for AirDrop, Messages, Mail and the save panel, and that every screen opens. No vault, Keychain, iCloud or clipboard of this Mac is touched. `bash Mac/test.sh T-162` runs only one number. `bash Mac/test.sh pictures <folder>` draws every screen, light and dark, into a folder.
 
 ### The iPhone and iPad app: `bash iOS/sim.sh`
 
@@ -124,10 +124,10 @@ The logic tests (`T-182` to `T-189`) use a chip in memory in place of the Secure
 23. Print an invented page on US letter and one on A4. **Scan Pages** frames each upright, **Turn Frame** turns the frame for a page that lies, and three pages with **Add Page** and **Done** become one PDF file of the item. It opens in Apple's viewer with three pages in the right order and the right way up.
 24. Open a file of an item in Apple's viewer, then share it to Mail. After closing each, and after a lock, download the app's container in Xcode and look in its temporary folder: no copy is left.
 
-**Share Entry**
+**Sharing with a person**
 
-25. On the iPhone, share an invented card with a PIN, a picture and a file by AirDrop to an iPad that has TouchSafe. The iPad opens the file in TouchSafe and scans the code on the iPhone's screen. The entry is added with its picture and its file, without the PIN. Open the same file again: it is refused. Do the same from the Mac to the iPhone, reading the code with **Use iPhone Camera**.
-26. Share an invented Social Security card: its number, its picture and its file stay behind unless ticked, and with one ticked, **Share** asks Face ID or Touch ID before the share sheet opens.
+25. On two iPhones (or an iPhone and an iPad) of two different people, each with a name set: on one, Settings, People, Add Person, Show My Code; on the other, Scan Their Code. Both are in People. Then share an invented card with a picture, a file and a PIN by AirDrop. The other device opens it from Files, Downloads with one touch, shows the sender, the kind, the title and the picture count, and Add Item adds it with its picture and file and without the PIN. Open the same file again: it is refused as Already added. Open a new share more than 24 hours and 2 minutes after it was made: it says when it expired, with the date when that was on an earlier day.
+26. Apart: Send My Card by Messages to a person on a call; they open it (on an iPhone or iPad after **Save to Files**, see step 40), see the 6 words and touch Send Your Card Back. Both screens then show the same 6 words; both touch They Match. Share an invented Social Security card: its number, its picture and its file stay behind unless ticked, and with one ticked, choosing the person asks Face ID or Touch ID first.
 
 **Updates of the Mac app**
 
@@ -139,5 +139,39 @@ Only a released copy has the updater, so these need two signed and notarized rel
 30. Choose **Check for Updates…**. It says that you have the newest version.
 31. Turn off **Check for updates automatically**. **Install updates automatically** goes off with it and cannot be turned on. Quit and open TouchSafe: it does not look. **Check for Updates…** still does.
 32. With both switches on and an older version installed, leave the Mac alone. After two minutes the new version is running, locked.
+
+**Settings and Face ID or Touch ID**
+
+Use invented items only. The logic tests (`T-637` to `T-640`, and `T-641` on the Mac) count every question a stand-in for Face ID and Touch ID is asked; a real device shows the system's own dialog:
+
+33. Open **Settings**, on the iPhone, the iPad and the Mac. Nothing is asked. Visit Devices, Daily Backups, People, Access PIN, Export, Import and the iCloud group: no page asks.
+34. In Settings, do each of these and check that each asks for Face ID or Touch ID once, every time, with its own words: Show Recovery Key, Copy Recovery Key, Change Recovery Key, Change Access PIN, Turn Off Access PIN, Export, Remove (a device), Start Over in iCloud, Delete the iCloud Copy (also Delete the Rest) and Turn Off iCloud (Keep the iCloud Copy). Setting a first Access PIN asks too. Delete the iCloud Copy asks at the moment you delete, never when its page opens. Cancel the prompt: nothing changes and Settings stays open.
+35. With Settings open and a File Password typed, put the Mac to sleep, then wake it. Repeat with Lock Screen and the screen saver, and on the iPhone and iPad with the side button and with leaving the app. Settings must be gone after the unlock, and anything typed or shown (a Recovery Key, a PIN, a File Password) must be gone with it.
+36. On the Mac, open a Settings page and type something in it, click another app, then come back. The page is closed and what you typed or showed is gone, and the Settings list is still there. Leave TouchSafe alone for 180 seconds: it locks, and Settings is closed.
+37. Cancel Face ID or Touch ID on the door and use the Access PIN. Everything in Settings opens, and the ten actions in step 34 still ask for Face ID or Touch ID; the PIN is never offered for them.
+38. Turn on Airplane Mode, then open a share or card in iCloud Drive that is not downloaded to this device. "Opening the file securely…" goes after 12 seconds, and TouchSafe says "This file could not be opened".
+
+**Cards and shares in 1.6.3**
+
+Use invented items only. Both devices need 1.6.3 or newer: an older version refuses a share that opens for 24 hours, and says it was changed. The logic tests (`T-642` to `T-645`, and `T-646` to `T-649` on the Mac) use stand-ins for the save panel, AirDrop, Messages and Mail.
+
+39. Share an item, leave the file alone for more than 10 minutes, then open it on the other person's device within 24 hours. It opens on Shared With You.
+40. Send a card from a Mac to an iPhone by Messages. In Messages, touch and hold the file, tap **More**, choose **Save to Files**, then tap the file in the Files app. TouchSafe opens the card. Do the same with a share, and both again on an iPad.
+41. On the Mac, choose **Save as File…** in all three places: **Send My Card**, **Send Your Card Back**, and **Share via TouchSafe** on an item's page. Each time, pick a folder and choose **Save**. The file is there, stays there, and opens in TouchSafe on the other person's device. After a saved share TouchSafe says "Saved a file for" and the name, never "Shared with". After **Send Your Card Back**, on the iPhone, the iPad and the Mac, the page says that the card is on its way only once it was sent, never before, after a Cancel or after a save. On an iPhone and an iPad, choose **Save to Files** in the share sheet for the same three: TouchSafe says that the file is saved, never "Shared with" or "on its way".
+42. Save a card again to the same folder under the same name. The Mac asks whether to replace it. Replace it once, and check that the new file opens.
+43. With the save panel open, click another app and wait a few seconds, then come back. The panel and the page under it are still there, and **Save** still writes the file.
+44. With the save panel open, lock the screen (Control-Command-Q), then unlock. The panel is gone and nothing was saved. Repeat with putting the Mac to sleep, and with leaving the panel open for more than 5 minutes.
+45. On an iPhone, an iPad and a Mac, open **Send My Card** and send nothing for more than 5 minutes. On the iPhone and iPad the share sheet closes; on the Mac the buttons go. The page stays, and **Send Again** offers a new file, which opens on the other device.
+46. On the Mac, choose **AirDrop**, **Messages** and **Mail** once each for a card and a share. Each opens over the TouchSafe window with the one file.
+
+**The window of the Mac app**
+
+47. On a Mac with more than one display, resize the TouchSafe window, move it to another display and close it. Put the mouse on each display in turn and click the icon in the Dock, or open a card or a share in Finder there: the window opens on the display with the mouse, in the middle from left to right, its top edge right under the menu bar, whole and in the size you gave it. Zoom it, close it and open it: it has the size you last dragged it to, not the zoomed one. With the window closed and TouchSafe in front, choose **Window → TouchSafe** with the mouse, then with Command-1: the click opens it on the display with the mouse, the key on the one you are typing on. The same is true after quitting, after hiding the app, and with the mouse at the very top of a display that has another one above it. While the window is open, move it, put the mouse on another display and click the icon in the Dock: it stays where it is. Unplug another display: it stays. Unplug its own, or choose a larger Dock or a lower resolution that hides a part of it: it moves just far enough to be whole again. **About TouchSafe** opens under the menu bar of the window's display. A window that you minimized or put in full screen comes back as macOS does it.
+
+**Start Over in iCloud**
+
+Use invented items and an Apple Account whose TouchSafe files in iCloud you do not need. The logic tests (`T-653` to `T-655`, `T-658` and `T-659`) play every failure with a folder in place of iCloud.
+
+48. On a device that is not connected and does not have the Recovery Key, choose **Start Over in iCloud**, confirm, and lock the device right away. Open TouchSafe again. Either **Settings → Recovery Key** says **Not saved yet** and shows the new key after Face ID or Touch ID, or iCloud is still off, no folder named `Set Aside` from this time is left, and the devices with the old key go on syncing. A folder named `Not Put Back` holds what could not go back to its place; it stops no device, and nothing is erased. Choose **Start Over in iCloud** again: it finishes, and the other devices then ask for the new key.
 
 If a check fails, keep the error text, the device, its system version and the version of TouchSafe from Settings. Never share a screenshot that shows a real card or document.

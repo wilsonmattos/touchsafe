@@ -80,6 +80,8 @@ enum CloudName {
     // A Start Over moves everything into a folder of its own, such as "Set Aside 2026-12-19 15.30.12". Nothing in there is
     // read as this person's iCloud again, sent to or erased. Only the salt of its device files is looked at, see CloudBox.aside.
     static let asidePrefix = "Set Aside "
+    // What could not go back after a Start Over that did not finish, see CloudBox.putBack. No device looks in there.
+    static let notBackPrefix = "Not Put Back "
     static func aside(_ now: Date) -> String {
         let f = form(); f.dateFormat = "yyyy-MM-dd HH.mm.ss"
         return asidePrefix+f.string(from:now)

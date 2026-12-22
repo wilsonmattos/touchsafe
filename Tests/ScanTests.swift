@@ -40,6 +40,9 @@ enum ScanTests { @MainActor static func run() async {
         throw Failed(message:"never: \(what)")
     }
     func begun(_ camera: TestCamera?,allowed: Bool = true,item: Item? = nil,kind: Kind = .card,reads: Bool = false) async throws -> (AppModel,CardForm) {
+        // A picture from the camera is turned upright by reading its print, and the first reading of a program waits for the
+        // system, longer than a test waits for a picture. Run alone, no test before this one has waited for it.
+        if camera != nil { try await readerReady() }
         var phone = PhoneActions()
         phone.camera = { camera }; phone.mayUseCamera = { allowed }
         var services = Services.demo()

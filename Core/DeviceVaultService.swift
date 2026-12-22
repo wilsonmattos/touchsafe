@@ -98,14 +98,15 @@ final class DeviceVaultService: VaultService, @unchecked Sendable {
     static var usualFolder: URL { URL.applicationSupportDirectory.appendingPathComponent("TouchSafe",isDirectory:true) }
     let unlockName: String
     private let folder: VaultFolder, check: DeviceCheck, clock: @Sendable () -> Int
-    private let note: NoteKeeper, cloud: CloudBox?, faces: FaceGuard?, pins: PinGuard?
+    private let note: NoteKeeper, cloud: CloudBox?, faces: FaceGuard?, pins: PinGuard?, share: ShareDevice?
     private let queue = DispatchQueue(label:"com.rapidcrush.touchsafe.open",qos:.userInitiated)
     private let lock = NSLock()
     private weak var latest: VaultVisit?        // weak: dropping a visit has to drop its keys
     init(folder: VaultFolder = VaultFolder(url:DeviceVaultService.usualFolder),check: DeviceCheck = .live,
-         clock: @escaping @Sendable () -> Int = { Int(Date().timeIntervalSince1970) },note: NoteKeeper = .live,cloud: CloudBox? = nil,pins: PinGuard? = .live) {
+         clock: @escaping @Sendable () -> Int = { Int(Date().timeIntervalSince1970) },note: NoteKeeper = .live,cloud: CloudBox? = nil,pins: PinGuard? = .live,
+         share: ShareDevice? = nil) {
         self.folder = folder; self.check = check; self.clock = clock; self.note = note
-        self.cloud = cloud; faces = cloud?.faces; self.pins = pins
+        self.cloud = cloud; faces = cloud?.faces; self.pins = pins; self.share = share
         unlockName = check.name()
     }
     var exists: Bool { folder.has(folder.vault) }
@@ -170,7 +171,7 @@ final class DeviceVaultService: VaultService, @unchecked Sendable {
         do { verdict = try await away { try faces.openedByPin(syncs:syncs) } } catch { throw LockProblem(error) ?? .faceUnread }
         return try handOut(visit,verdict)
     }
-    func setPin(_ pin: String,for session: any VaultSession) async throws {
+    func setPin(_ pin: String,for session: any VaultSession,asking reason: Ask,while pass: StepPass) async throws {
         guard let pins else { throw Problem("An Access PIN is not available here.") }
         if let problem = PinGuard.problem(pin) { throw Problem(problem) }
         guard let visit = session as? VaultVisit, lock.withLock({ latest === visit }) else { throw LockProblem.canceled }
@@ -178,12 +179,18 @@ final class DeviceVaultService: VaultService, @unchecked Sendable {
         try await visit.keepEmpty()
         // The face or finger once more, so that whoever finds the app open cannot give it a PIN of their own.
         let opener: DeviceCheck.Opener
-        do { opener = try await check.person(Ask.setAccessPIN.text) } catch { throw LockProblem(error) ?? error }
+        do { opener = try await check.person(reason.text) } catch { throw LockProblem(error) ?? error }
+        // The question can stay open while the vault locks or its page closes. A yes to it then sets nothing.
+        guard pass.holds else { throw LockProblem.canceled }
         try await stillKnown()          // with iCloud a right PIN trusts new faces, so a new face must not set one
         try await away {
             guard self.folder.has(self.folder.vault) else { throw LockProblem.notNow }
             let (_,envelope,key) = try opener(self.folder.vault)
-            try pins.set(pin,key:key,header:envelope.header)
+            // In one step with the look whether it still may, so a lock comes before the PIN is written or after it.
+            try pass.run {
+                guard self.lock.withLock({ self.latest === visit }) else { throw LockProblem.canceled }
+                try pins.set(pin,key:key,header:envelope.header)
+            }
         }
     }
     // Face ID or Touch ID once more, every time: the question of a moment ago is not reused. Nothing is opened with it.
@@ -200,9 +207,9 @@ final class DeviceVaultService: VaultService, @unchecked Sendable {
         do { known = try await away { try faces.stillKnown() } } catch { throw LockProblem(error) ?? .faceUnread }
         if !known { throw LockProblem.newFace }
     }
-    func turnOffPin() async throws {
+    func turnOffPin(while pass: StepPass) async throws {
         guard let pins else { return }
-        try await away { try pins.turnOff() }
+        try await away { try pass.run { try pins.turnOff() } }
     }
     // Of the vault file on the disk, read without a key. nil: there is none, or it cannot be read now.
     private func header() -> Data? { (try? readLimited(folder.vault)).flatMap { try? DeviceFile.read($0).header } }
@@ -225,6 +232,7 @@ final class DeviceVaultService: VaultService, @unchecked Sendable {
         try await away {
             try self.pins?.turnOff()
             try self.note.remove()
+            try self.share?.forget()          // the sharing keys go with the vault, see ShareDevice.forget
             try self.folder.erasingAll(self.clock())
         }
     }
@@ -234,7 +242,10 @@ final class DeviceVaultService: VaultService, @unchecked Sendable {
         let existed = exists
         do {
             let (bytes,envelope,key) = try opener(folder.vault)
-            return try VaultVisit(folder:folder,envelope:envelope,key:key,disk:bytes,clock:clock,note:note,cloud:cloud)
+            let visit = try VaultVisit(folder:folder,envelope:envelope,key:key,disk:bytes,clock:clock,note:note,cloud:cloud)
+            // A new vault never takes the sharing keys that a vault before it left in the Keychain, see ShareDevice.forget.
+            if !existed { try share?.forget() }
+            return visit
         } catch {
             if let problem = LockProblem(error) { throw problem }
             if error is DeviceVault.Newer {
