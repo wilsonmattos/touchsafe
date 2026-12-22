@@ -1,6 +1,12 @@
 import CryptoKit
 import Foundation
 
+// A Start Over that did not finish and could not go back whole. `renamed`: what is left is in a folder that stops no device.
+struct HalfAside: LocalizedError {
+    let renamed: Bool
+    var errorDescription: String? { renamed ? CloudWords.notBack : CloudWords.halfAside }
+}
+
 // The app's folder in iCloud: what is there, reading, writing and erasing. All file work, making keys and looking for the
 // folder run on one queue of their own. It carries bytes and knows nothing of what is in them, so nothing that was
 // decrypted stays in here after a lock. Only while connecting it tries a password.
@@ -18,6 +24,7 @@ final class CloudBox: CloudService, @unchecked Sendable {
     private var listed: Set<String> = [], gathered = false, looked: TimeInterval = 0, last: TimeInterval?
     private var tried: [Data:Bool] = [:]            // a password and a file that were tried, as a fingerprint, so that a wrong one costs its second only once
     private var asideSalts: [String:Data] = [:]     // device files that a Start Over set aside, and their salts. Empty: no salt. They never change
+    private var startedOver: String?                // the folder of this device's own Start Over, until its new key is kept
     private var nexts: [Data:Data] = [:]            // a Recovery Key that the person changed, by its salt, and the salt of the one after it
 
     init(sight: CloudSight,keys: CloudKeys,faces: FaceGuard,clock: @escaping @Sendable () -> TimeInterval = { TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW))/1e9 },pace: TimeInterval = 1,patience: TimeInterval = 10) {
@@ -289,6 +296,7 @@ final class CloudBox: CloudService, @unchecked Sendable {
             for name in (try? manager.contentsOfDirectory(atPath:folder.appendingPathComponent(top).path)) ?? [] { names.insert(CloudName.plain(top+"/"+name)) }
         }
         var found = Aside()
+        asideSalts = asideSalts.filter { names.contains($0.key) }       // a folder that was put back says nothing anymore
         for name in names {
             guard let device = CloudName.setAside(in:name) else { continue }
             if let salt = asideSalts[name] { if !salt.isEmpty { found.salts.insert(salt) }; continue }
@@ -304,22 +312,37 @@ final class CloudBox: CloudService, @unchecked Sendable {
     }
     // Only after iCloud gave its whole list and every device file is here: one that came later would stay outside.
     // The device files go first, so that a device of the old Recovery Key misses its own file before it misses a photo.
-    // Then a new Recovery Key is made, in the same step, as turnOn does.
-    func startOver() async throws -> CloudSecret {
+    // The new Recovery Key is made before anything moves, so nothing can fail after it. Whoever asked for it keeps the key in the
+    // vault, or calls undoStartOver: never neither, or every device waits for a key that nobody has. `pass`: once it ended,
+    // nothing is begun.
+    func startOver(while pass: StepPass) async throws -> CloudSecret {
         await run { self.readers += 1 }
         defer { queue.async { self.readers -= 1; self.rest() } }
         for _ in 0..<30 {
             let made = try await run { [self] () -> CloudSecret? in
                 guard let shelf = shelf(), let folder = sight.folder() else { throw Problem(CloudWords.off) }
                 guard shelf.complete, late(folder,shelf.names.filter { CloudName.device(in:$0) != nil }).isEmpty else { return nil }
-                try settingAside(folder)
-                return try CloudFile.new()
+                let made = try CloudFile.new()
+                guard pass.holds else { throw LockProblem.canceled }
+                startedOver = nil
+                startedOver = try settingAside(folder)
+                return made
             }
             if let made { return made }
             try await Task.sleep(for:.seconds(pace))
         }
         throw Problem(CloudWords.downloading)
     }
+    // The new key was not kept, so everything goes back. Throws HalfAside when a part could not.
+    func undoStartOver() async throws {
+        try await run { [self] in
+            guard let name = startedOver else { return }
+            startedOver = nil
+            guard let folder = sight.folder() else { throw HalfAside(renamed:false) }       // iCloud was turned off meanwhile
+            if let left = putBack(folder,name) { throw left }
+        }
+    }
+
     // MARK: Changing the Recovery Key
 
     // Made here, away from the screens, because that takes a moment. Nothing is kept by this.
@@ -458,18 +481,38 @@ final class CloudBox: CloudService, @unchecked Sendable {
             .filter { (try? $0.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) != true }.count
     }
 
-    private func settingAside(_ folder: URL) throws {
+    // The order in which they are set aside. They go back the other way around.
+    private func rank(_ top: String) -> (Int,String) { (CloudName.device(in:CloudName.plain(top)) != nil ? 0 : ["History","Keys","Photos"].firstIndex(of:top).map { $0+1 } ?? 4,top) }
+    // Everything or nothing: the first move that fails ends it, and what was moved goes back. The name of the folder, or nil when
+    // there was nothing to set aside.
+    private func settingAside(_ folder: URL) throws -> String? {
         let manager = FileManager.default
         let tops = ((try? manager.contentsOfDirectory(atPath:folder.path)) ?? []).filter { CloudName.device(in:CloudName.plain($0)) != nil }.sorted()+["History","Keys","Photos"].filter { manager.fileExists(atPath:folder.appendingPathComponent($0).path) }
-        guard !tops.isEmpty else { return }
+        guard !tops.isEmpty else { return nil }
         var name = CloudName.aside(Date()), n = 2
         while manager.fileExists(atPath:folder.appendingPathComponent(name).path) { name = CloudName.aside(Date())+" \(n)"; n += 1 }
         let aside = folder.appendingPathComponent(name,isDirectory:true)
         try manager.createDirectory(at:aside,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
-        var failed = 0
-        for top in tops { do { try manager.moveItem(at:folder.appendingPathComponent(top),to:aside.appendingPathComponent(top)) } catch { failed += 1 } }
+        do { for top in tops { try sight.move(folder.appendingPathComponent(top),aside.appendingPathComponent(top)) } } catch {
+            throw putBack(folder,name) ?? Problem(CloudWords.notAside) as Error
+        }
         // What iCloud listed there a moment ago is in the folder now.
         listed = listed.filter { CloudName.device(in:$0) == nil && CloudName.photo(in:$0) == nil && CloudName.copy(in:$0) == nil }
-        guard failed == 0 else { throw Problem(CloudWords.notAside) }
+        return name
+    }
+    // A Start Over that did not finish: what is in its folder goes back to where it was, and the empty folder goes. Nothing is
+    // erased, and nothing goes over a file that came there meanwhile. The folder's salts tell every device that a new Recovery
+    // Key exists (aside), so what cannot go back stays in it, byte for byte, and the folder gets a name that stops nobody. nil:
+    // all of it went back. When even the new name fails, the devices of the old key wait, and only a new Start Over ends that.
+    private func putBack(_ folder: URL,_ name: String) -> HalfAside? {
+        let aside = folder.appendingPathComponent(name,isDirectory:true)
+        func all() -> [String] { (try? FileManager.default.contentsOfDirectory(atPath:aside.path)) ?? [] }
+        for top in all().sorted(by:{ rank($0) > rank($1) }) { try? sight.move(aside.appendingPathComponent(top),folder.appendingPathComponent(top)) }
+        // What iCloud listed in the folder, and at the top of what is not there anymore, holds nothing up.
+        let left = all()
+        listed = listed.filter { each in !each.hasPrefix(name+"/") && !left.contains { CloudName.plain($0) == each || each.hasPrefix($0+"/") } }
+        if rmdir(aside.path) == 0 { return nil }        // only an empty one
+        let renamed: Void? = try? sight.move(aside,folder.appendingPathComponent(CloudName.notBackPrefix+name.dropFirst(CloudName.asidePrefix.count)))
+        return HalfAside(renamed:renamed != nil)
     }
 }

@@ -46,11 +46,11 @@ extension AppModel {
         guard isOpen, let session, !pin.busy else { return false }
         if let problem = PinGuard.problem(first) { pin.problem = problem; phone.feel(.warning); return false }
         guard first == again else { pin.problem = "The two PINs are not the same."; phone.feel(.warning); return false }
-        let turn = visit, reason: Ask = pin.state.isOn ? .changeAccessPIN : .setAccessPIN
+        let turn = visit, pass = stepPass, reason: Ask = pin.state.isOn ? .changeAccessPIN : .setAccessPIN
         (pin.busy,pin.problem) = (true,nil)
         defer { if turn == visit { pin.busy = false } }
         do {
-            try await services.vault.setPin(first,for:session,asking:reason)
+            try await services.vault.setPin(first,for:session,asking:reason,while:pass)
             guard turn == visit else { return false }
             await refreshPin()
             phone.feel(.done)
@@ -67,9 +67,12 @@ extension AppModel {
     // Face ID or Touch ID first, as for setting one: whoever finds the app open must not change what opens it. A no or a
     // cancel leaves the PIN on.
     func turnOffPin() async {
-        guard isOpen, !pin.busy, await confirm(.turnOffPIN,nothing:"The Access PIN is still on.") else { return }
-        let turn = visit
-        do { try await services.vault.turnOffPin() } catch { if turn == visit { pin.problem = error.localizedDescription }; return }
+        let turn = visit, pass = stepPass
+        guard isOpen, !pin.busy, await confirm(.turnOffPIN,nothing:"The Access PIN is still on."), pass.holds else { return }
+        do { try await services.vault.turnOffPin(while:pass) } catch {
+            if turn == visit, (error as? LockProblem) != .canceled { pin.problem = error.localizedDescription }
+            return
+        }
         guard turn == visit else { return }
         await refreshPin()
         say("The Access PIN is turned off.")

@@ -18,6 +18,8 @@ private final class Sky: @unchecked Sendable {
     var unsent: Set<String> = []        // here, and not in iCloud yet, see T-482
     var quiet: Set<String> = []         // here, and iCloud says nothing of whether it is the newest, see T-484
     var mute: Set<String> = []          // here, and iCloud says nothing of whether it has left, see T-484
+    var moves: ((_ from: String,_ to: String) -> Bool)?         // false: this move fails, see T-653. nil: none does
+    var looks: (() -> Void)?            // what happens while a device looks which account it is, see T-659
     init() throws { url = try scratchFolder() }
     func names() -> Set<String> { Set((try? FileManager.default.subpathsOfDirectory(atPath:url.path))?.filter { ($0.contains("-") || $0.hasPrefix("Keys/")) && !$0.hasPrefix(".") } ?? []) }
     func photos() -> Set<UUID> { Set(names().compactMap(CloudName.photo(in:))) }
@@ -26,7 +28,7 @@ private final class Sky: @unchecked Sendable {
     func listed() async throws { let before = lock.withLock { reports }; while lock.withLock({ reports }) < before+4 { try await Task.sleep(for:.milliseconds(2)) } }
     private var reports = 0
     func sight() -> CloudSight {
-        CloudSight(account:{ self.account },folder:{ self.account == nil ? nil : self.url },watch:{ queue,report in
+        var made = CloudSight(account:{ self.who() },folder:{ self.account == nil ? nil : self.url },watch:{ queue,report in
             let timer = DispatchSource.makeTimerSource(queue:queue)
             timer.schedule(deadline:.now(),repeating:.milliseconds(5)); timer.setEventHandler { report(self.names().union(self.ghosts),self.complete); self.lock.withLock { self.reports += 1 } }; timer.resume()
             return { timer.cancel() }
@@ -39,7 +41,14 @@ private final class Sky: @unchecked Sendable {
             guard let left = self.writesLeft else { return true }
             self.writesLeft = max(0,left-1); return left > 0
         } })
+        let real = made.move
+        made.move = { from,to in
+            if let moves = self.moves, !moves(self.name(from),self.name(to)) { throw CocoaError(.fileWriteNoPermission) }
+            try real(from,to)
+        }
+        return made
     }
+    private func who() -> Data? { looks?(); return account }
 }
 private final class Switch: @unchecked Sendable { var on = false }
 private final class Questions: @unchecked Sendable {        // what Face ID was asked, and what it says no to
@@ -62,10 +71,12 @@ private final class Chain: @unchecked Sendable {       // iCloud Keychain, the s
 }
 private final class Faces: @unchecked Sendable {
     var now = Data("one".utf8), record: FaceRecord?, clock: TimeInterval = 1000
+    var looks: (() -> Void)?        // what happens while the faces are looked at, see T-657
     var unreadable = false          // the Keychain gives no answer about the record, see T-476
     var hidden = false              // Face ID is locked out, so the faces cannot be read either
     var guarded: FaceGuard {
         FaceGuard(FaceStore(enrolled:{ if self.hidden { throw LockProblem.lockedOut }; return self.now },load:{
+            self.looks?()
             if self.unreadable { throw NSError(domain:NSOSStatusErrorDomain,code:-26275) }
             return self.record
         },save:{ self.record = $0; return true },clock:{ self.clock }))
@@ -134,6 +145,19 @@ private struct LateSession: VaultSession {
     func importing(_ file: ExportContents,_ progress: @escaping Export.Progress) async throws -> Imported { try await inner.importing(file,progress) }
 }
 
+// The iCloud of a device, with something that happens right after everything was set aside and before the new key is kept.
+private final class OverCloud: CloudService, @unchecked Sendable {
+    let inner: CloudBox
+    var over: (@MainActor () async -> Void)?
+    init(_ inner: CloudBox) { self.inner = inner }
+    var isThere: Bool { inner.isThere }
+    func search(_ own: Data?) -> AsyncStream<CloudFinding> { inner.search(own) }
+    func join(password: String?,_ own: Data?) async throws -> CloudSecret { try await inner.join(password:password,own) }
+    func turnOn() async throws -> (secret: CloudSecret,made: Bool)? { try await inner.turnOn() }
+    func newKey() async throws -> CloudSecret { try await inner.newKey() }
+    func startOver(while pass: StepPass) async throws -> CloudSecret { let made = try await inner.startOver(while:pass); await over?(); return made }
+    func undoStartOver() async throws { try await inner.undoStartOver() }
+}
 // Every file in the made-up iCloud, with its bytes.
 private func files(_ sky: Sky) throws -> [String:Data] {
     var all: [String:Data] = [:]
@@ -1123,6 +1147,207 @@ enum CloudTests { @MainActor static func run() async {
         try expect(model.desk.problem == nil && model.desk.page == .password && model.desk.status.on && !model.desk.status.passwordSaved && made != nil && made != secret.password,model.desk.problem ?? "no new Recovery Key")
         try expect(try FileManager.default.contentsOfDirectory(atPath:sky.url.path).contains { $0.hasPrefix(CloudName.asidePrefix) },"nothing was set aside")
     }
+    // Two devices with the old Recovery Key, a picture and a daily copy each, and a new one with an item of its own and no key.
+    @MainActor func before(_ count: Int = 2) async throws -> (sky: Sky,old: [Gear],new: Gear,tops: [String]) {
+        let sky = try Sky(), chain = Chain(), old = try (0..<count).map { _ in try Gear(sky,chain) }
+        for (n,each) in old.enumerated() { try await each.open(); _ = try await each.visit.connect(secret); _ = try await each.visit.save(demoCard(["Alder","Birch"][n]),adding:[demoPhoto("half\(n)")]) }
+        await settle(old)
+        let new = try Gear(sky); try await new.open(); _ = try await new.visit.save(demoCard("Cedar"),adding:[demoPhoto("cedar")])
+        return (sky,old,new,try FileManager.default.contentsOfDirectory(atPath:sky.url.path).sorted { ($0.hasPrefix("TouchSafe-") ? 0 : 1,$0) < ($1.hasPrefix("TouchSafe-") ? 0 : 1,$1) })
+    }
+    // Start Over again, and every device comes together with the new key. Nothing of what was there before is lost.
+    @MainActor func finishes(_ when: String,_ sky: Sky,_ old: [Gear],_ new: Gear,_ was: [String:Data],_ made: CloudSecret,_ titles: [String] = ["Alder","Birch","Cedar"]) async throws {
+        _ = try await new.visit.startedOver(made); await new.sync()
+        let kept = Set(try files(sky).values)
+        try expect(was.values.allSatisfy(kept.contains),"\(when): a file of before is gone")
+        for each in old {
+            await each.sync(); let status = await each.visit.cloud(); try expect(status.leftBehind,"\(when): a device of the old key did not notice: \(status)")
+            _ = try await each.visit.connect(try await each.box.join(password:made.password,secret.salt))
+        }
+        let all = [new]+old; await settle(all,4)
+        for each in all {
+            let (list,status) = (await each.visit.items().map(\.title).sorted(),await each.visit.cloud())
+            try expect(list == titles && status.problem == nil && !status.leftBehind && each.ids.count == titles.count,"\(when): \(list), \(status), \(each.ids.count) pictures")
+        }
+    }
+    await test("T-653 a Start Over that cannot set everything aside puts it all back: the folder is byte for byte as before, the other devices go on with the old Recovery Key, no new one is made, and Start Over again works") {
+        for at in ["the first","a middle","the last"] {
+            let (sky,old,new,tops) = try await before(); try expect(tops.count == 4,"at the top: \(tops)")         // two devices, History, Photos
+            let fails = tops[at == "the first" ? 0 : at == "a middle" ? 2 : 3], was = try files(sky), names = sky.names()
+            nonisolated(unsafe) var order: [String] = []
+            sky.moves = { from,_ in order.append(from); return from != fails }
+            do { _ = try await new.box.startOver(); throw Failed(message:"\(at): it went on") } catch let problem as Problem { try expect(problem.localizedDescription == CloudWords.notAside,"\(at): \(problem.localizedDescription)") }
+            let there = try FileManager.default.contentsOfDirectory(atPath:sky.url.path), now = try files(sky)
+            try expect(now == was && sky.names() == names && there.count == tops.count && !there.contains { $0.hasPrefix(CloudName.asidePrefix) },"\(at): not as before: \(there)")
+            // Nothing more was tried after the failure, and the last one moved came back first.
+            let forward = Array(tops.prefix(while:{ $0 != fails }))+[fails]
+            try expect(Array(order.prefix(forward.count)) == forward && order.dropFirst(forward.count).map { String($0.split(separator:"/")[1]) } == forward.dropLast().reversed(),"\(at): moved \(order)")
+            // The devices of the old key notice nothing and go on together. This one still finds what it cannot open.
+            sky.moves = nil; try await sky.listed()
+            _ = try await old[0].visit.save(demoCard("Dogwood"),adding:[]); await settle(old)
+            for each in old {
+                let (titles,status) = (await each.visit.items().map(\.title).sorted(),await each.visit.cloud())
+                try expect(titles == ["Alder","Birch","Dogwood"] && status.problem == nil && !status.leftBehind,"\(at): \(titles), \(status)")
+            }
+            for await each in new.box.search(nil) where each != .looking { try expect(each == .needsPassword(2),"\(at): \(each)"); break }
+            // Start Over again finishes: one folder, everything in it.
+            let ready = try files(sky), made = try await new.box.startOver()
+            let folders = try FileManager.default.contentsOfDirectory(atPath:sky.url.path); try expect(folders.count == 1 && folders[0].hasPrefix(CloudName.asidePrefix),"\(at): \(folders)")
+            try expect(try files(sky) == Dictionary(uniqueKeysWithValues:ready.map { (folders[0]+"/"+$0.key,$0.value) }),"\(at): what was set aside changed")
+            _ = try await old[0].visit.items(); try await { _ = try await new.visit.startedOver(made); await new.sync() }()
+            let status = await new.visit.cloud(); try expect(status.on && status.problem == nil && made.password != secret.password,"\(at): \(status)")
+        }
+    }
+    await test("T-654 what cannot go back stays in a folder named Not Put Back, which stops no device; when that name fails too the page says so; nothing is lost or written over, and Start Over is offered again and finishes") {
+        UserDefaults.standard.set(true,forKey:"cloudOffered"); defer { UserDefaults.standard.removeObject(forKey:"cloudOffered") }
+        // What stays in the folder: a device file, every one that was moved, and the History. And whether the folder can be renamed.
+        for what in ["a device","all","the history"] { for renames in [true,false] {
+            let when = "\(what), \(renames ? "renamed" : "not renamed")"
+            let (sky,old,new,tops) = try await before(), was = try files(sky), last = tops[3]
+            let stays: Set<String> = what == "a device" ? [tops[0]] : what == "all" ? Set(tops.dropLast()) : [tops[2]]
+            sky.moves = { (from: String,to: String) -> Bool in
+                if to.hasPrefix(CloudName.notBackPrefix) { return renames }
+                if from.hasPrefix(CloudName.asidePrefix) { return !stays.contains(to) }
+                return from != last
+            }
+            let words: String = renames ? CloudWords.notBack : CloudWords.halfAside, prefix: String = renames ? CloudName.notBackPrefix : CloudName.asidePrefix
+            let model = await app(new); model.moved(to:.active); model.settings = true
+            model.desk.page = .connect; model.desk.question = .startOver; await model.answerCloud()
+            try expect(model.desk.problem == words && model.desk.halfAside && !model.desk.status.on && model.desk.page == .connect,"\(when): \(model.desk.problem ?? "nothing said")")
+            let half = try files(sky), folders = try FileManager.default.contentsOfDirectory(atPath:sky.url.path).filter { $0.hasPrefix(CloudName.asidePrefix) || $0.hasPrefix(CloudName.notBackPrefix) }
+            try expect(folders.count == 1 && folders[0].hasPrefix(prefix) && half.count == was.count && Set(half.values) == Set(was.values),"\(when): a file is gone, or \(folders)")
+            try expect(Set(try FileManager.default.contentsOfDirectory(atPath:sky.url.appendingPathComponent(folders[0]).path)) == stays,"\(when): in the folder")
+            // A failure once more, and what is there stays there.
+            sky.moves = { _,_ in false }; model.desk.question = .startOver; await model.answerCloud()
+            try expect(try files(sky) == half && model.desk.problem == CloudWords.notAside && model.desk.halfAside,"\(when): the second failure: \(model.desk.problem ?? "")")
+            sky.moves = nil; try await sky.listed()
+            // Under the new name no device of the old key asks for a new one, and none loses an item.
+            for each in old {
+                await each.sync(); let (status,titles) = (await each.visit.cloud(),await each.visit.items().map(\.title).sorted()), stops: Bool = !renames && what != "the history"
+                try expect(titles == ["Alder","Birch"] && status.leftBehind == stops,"\(when): \(titles), \(status)")
+            }
+            if renames, what != "all" { _ = try await old[0].visit.save(demoCard("Dogwood"),adding:[]); await settle(old); let titles = await old[1].visit.items().map(\.title); try expect(titles.contains("Dogwood"),"\(when): the old key does not go on: \(titles)") }
+            let now = try files(sky)
+            model.desk.question = .startOver; await model.answerCloud()
+            let made = await model.backupPassword()
+            try expect(model.desk.problem == nil && model.desk.status.on && !model.desk.halfAside && model.desk.page == .password && made != nil && made != secret.password,"\(when): \(model.desk.problem ?? "not finished")")
+            let after = Set(try files(sky).values); try expect(now.values.allSatisfy(after.contains),"\(when): a file of before is gone")
+        } }
+        // A file that turned up in its place meanwhile is never written over, with the real move.
+        let (sky,old,new,tops) = try await before(), mine = Data("another device wrote this".utf8), first = sky.url.appendingPathComponent(tops[0]), was = try files(sky)
+        sky.moves = { from,_ in if from == tops[1] { try? mine.write(to:first); return false }; return true }
+        do { _ = try await new.box.startOver(); throw Failed(message:"it went on") } catch let half as HalfAside { try expect(half.renamed,"not renamed") }
+        let now = try files(sky)
+        try expect(now[tops[0]] == mine && now.contains { $0.key.hasPrefix(CloudName.notBackPrefix) && $0.value == was[tops[0]] } && now.count == was.count+1,"a file was written over")
+        sky.moves = nil; await settle(old); for each in old { let status = await each.visit.cloud(); try expect(!status.leftBehind,"a device stopped: \(status)") }
+    }
+    await test("T-655 the app ended in the middle of a Start Over: nothing is lost, and the device that began it finishes it, with Start Over while files of devices are left at the top, and with Turn On when none is") {
+        for count in 1...4 {
+            let (sky,old,new,tops) = try await before(), was = try files(sky)
+            // As the end leaves it: the first ones are in the folder.
+            let folder = sky.url.appendingPathComponent(CloudName.aside(Date()),isDirectory:true)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+            for top in tops.prefix(count) { try FileManager.default.moveItem(at:sky.url.appendingPathComponent(top),to:folder.appendingPathComponent(top)) }
+            try await sky.listed()
+            // The devices of the old key stop and lose nothing.
+            let half = try files(sky); await settle(old); try expect(try files(sky) == half,"\(count): a device of the old key wrote")
+            var found = CloudFinding.looking
+            for await each in new.box.search(nil) where each != .looking { found = each; break }
+            let right: CloudFinding = count < 2 ? .needsPassword(2-count) : .nothing
+            try expect(found == right,"\(count): it finds \(found)")
+            let made: CloudSecret
+            if count < 2 { made = try await new.box.startOver() } else { guard let turned = try await new.box.turnOn(), turned.made else { throw Failed(message:"\(count): Turn On made no key") }; made = turned.secret }
+            try await finishes("\(count) moved",sky,old,new,was,made)
+        }
+    }
+    await test("T-658 a lock, or a vault that cannot be written, after everything was set aside and before the new Recovery Key is kept puts everything back; a lock while it is kept keeps it; the system is asked for time") {
+        UserDefaults.standard.set(true,forKey:"cloudOffered"); defer { UserDefaults.standard.removeObject(forKey:"cloudOffered") }
+        for what in ["a lock","a vault that cannot be written","a lock while it goes back","iCloud turned off","a lock while it is kept","a lock while it waits to be in front"] {
+            let (sky,old,new,_) = try await before(), cloud = OverCloud(new.box), was = try files(sky)
+            nonisolated(unsafe) var runs: [String] = []
+            var phone = PhoneActions(); phone.keepRunning = { name in runs.append("began \(name)"); return { runs.append("ended \(name)") } }
+            let model = AppModel(Services(vault:new.service,pictures:ImagePictureCleaner(),cloud:cloud),phone:phone)
+            await model.start(); model.moved(to:.active); try await until("open") { model.isOpen }; model.settings = true
+            let vault = new.device.folder.vault.deletingLastPathComponent(), manager = FileManager.default
+            var aside = 0
+            cloud.over = {
+                aside = ((try? manager.contentsOfDirectory(atPath:sky.url.path)) ?? []).filter { $0.hasPrefix(CloudName.asidePrefix) }.count
+                switch what {
+                case "a lock": model.lock()
+                case "a vault that cannot be written": try? manager.setAttributes([.posixPermissions:0o500],ofItemAtPath:vault.path)
+                case "a lock while it goes back":
+                    try? manager.setAttributes([.posixPermissions:0o500],ofItemAtPath:vault.path)
+                    sky.moves = { _,_ in sky.moves = nil; DispatchQueue.main.sync { MainActor.assumeIsolated { model.lock() } }; return true }
+                case "iCloud turned off": sky.account = nil
+                // The question still covers the app. The key is kept, and the lock comes before it could be shown.
+                case "a lock while it waits to be in front":
+                    model.moved(to:.inactive)
+                    Task { @MainActor in try? await until("the key kept") { model.desk.status.on }; model.lock() }
+                // The new key is about to be kept: the visit looks which account it is, and the vault locks right then.
+                default: sky.looks = { sky.looks = nil; DispatchQueue.main.sync { MainActor.assumeIsolated { model.lock() } } }
+                }
+            }
+            model.desk.page = .connect; model.desk.question = .startOver; await model.answerCloud()
+            try manager.setAttributes([.posixPermissions:0o700],ofItemAtPath:vault.path); sky.account = Data("home".utf8)
+            try expect(aside == 1,"\(what): nothing was set aside, so this proves nothing"); try expect(runs.filter { $0.hasSuffix("Start Over") } == ["began Start Over","ended Start Over"],"\(what): the time to finish: \(runs)")
+            let now = try files(sky), folders = try manager.contentsOfDirectory(atPath:sky.url.path).filter { $0.hasPrefix(CloudName.asidePrefix) }
+            cloud.over = nil; try await sky.listed()
+            if what == "a lock while it is kept" || what == "a lock while it waits to be in front" {
+                // The key is in the vault, and nothing of this visit is on the screens. The next one goes on with it.
+                try expect(folders.count == 1 && !model.isOpen && model.items.isEmpty && model.desk.page == nil && model.desk.key == nil,"\(what): \(folders), page \(String(describing:model.desk.page))")
+                model.moved(to:.active); if !model.isOpen { await model.unlock() }; try await until("open again") { model.isOpen }
+                let made = await model.backupPassword(); try expect(made != nil && made != secret.password,"\(what): the key was dropped")
+                try await until("iCloud") { model.desk.status.on && !model.desk.status.unsent }
+                let files = try files(sky).filter { CloudName.device(in:$0.key) != nil }; try expect(files.count == 1 && !model.desk.status.passwordSaved,"\(what): \(files.count) files, saved \(model.desk.status.passwordSaved)")
+                continue
+            }
+            if what == "iCloud turned off" {
+                // Nothing can go back without iCloud. The page says so, and Start Over finishes it once iCloud is there.
+                try expect(folders.count == 1 && model.desk.halfAside && model.desk.problem == CloudWords.halfAside,"\(what): \(model.desk.problem ?? "nothing said")")
+            } else {
+                try expect(now == was && folders.isEmpty,"\(what): not everything went back: \(folders)")
+                await settle(old); for each in old { let status = await each.visit.cloud(); try expect(!status.leftBehind && status.problem == nil,"\(what): a device of the old key stopped: \(status)") }
+            }
+            if !model.isOpen { await model.unlock(); try await until("open again") { model.isOpen } }
+            let none = await model.backupPassword(); try expect(none == nil && !model.desk.status.on,"\(what): a new key was kept")
+            model.desk.page = .connect; model.desk.question = .startOver; await model.answerCloud()
+            let made = await model.backupPassword()
+            try expect(model.desk.problem == nil && model.desk.status.on && made != nil && made != secret.password,"\(what): the next Start Over: \(model.desk.problem ?? "nothing")")
+        }
+        // A lock, or Settings closed, while it still waits for iCloud's list: nothing is begun once the list is there.
+        for closes in [false,true] {
+            let (sky,_,new,_) = try await before(), was = try files(sky), model = await app(new); model.moved(to:.active); model.settings = true
+            sky.complete = false
+            model.desk.page = .connect; model.desk.question = .startOver
+            let step = Task { await model.answerCloud() }
+            try await Task.sleep(for:.milliseconds(80))
+            if closes { model.settings = false } else { model.lock() }
+            sky.complete = true; await step.value
+            let folders = try FileManager.default.contentsOfDirectory(atPath:sky.url.path).filter { $0.hasPrefix(CloudName.asidePrefix) }
+            try expect(try files(sky) == was && folders.isEmpty,"something moved after \(closes ? "Settings closed" : "the lock")")
+            // The same without a race: the list is whole, and the step ended before the moves.
+            let pass = StepPass(); pass.end()
+            do { _ = try await new.box.startOver(while:pass); throw Failed(message:"it began after the end") } catch LockProblem.canceled {}
+            try expect(try files(sky) == was,"something moved after the end")
+        }
+    }
+    await test("T-659 a device that saw the folder of a Start Over that was put back goes on by itself with the old Recovery Key, and its page that asked for the new one closes") {
+        UserDefaults.standard.set(true,forKey:"cloudOffered"); defer { UserDefaults.standard.removeObject(forKey:"cloudOffered") }
+        let (sky,old,new,_) = try await before(), other = await app(old[1]); other.moved(to:.active)
+        try await until("iCloud there") { other.desk.status.on && !other.desk.status.unsent }
+        _ = try await new.box.startOver(); try await sky.listed()
+        other.syncNow(); try await until("the page that asks for the new key") { other.desk.status.leftBehind && other.desk.page == .connect }
+        await old[0].sync(); let stopped = await old[0].visit.cloud(), quiet = await old[0].visit.cloudHasNews()
+        try expect(stopped.leftBehind && !quiet,"it did not see the folder, or keeps looking: \(stopped)")
+        try await new.box.undoStartOver(); try await sky.listed()
+        // Every few seconds the app looks. That alone is enough.
+        let news = await old[0].visit.cloudHasNews(); try expect(news,"it never looks again")
+        try await until("the other device") { other.watchCloud(); return !other.desk.status.leftBehind && other.desk.page == nil }
+        await old[0].sync(); let status = await old[0].visit.cloud(); try expect(!status.leftBehind && status.problem == nil && status.older == nil,"\(status)")
+        _ = try await old[0].visit.save(demoCard("Dogwood"),adding:[]); await old[0].sync()
+        try await until("the new item there") { other.watchCloud(); return other.items.contains { $0.title == "Dogwood" } }
+        try expect(other.desk.status.problem == nil,"\(other.desk.status.problem ?? "")")
+    }
     await test("T-404 a file that a device of the old Recovery Key wrote after the Start Over is never one to connect to, and that device stops at its next visit") {
         let s = try await Lost.make(), (sky,old,new) = (s.sky,s.old,s.new)
         // As if it was in the middle of a visit when the files were set aside: its file is at the top once more.
@@ -1894,6 +2119,94 @@ enum CloudTests { @MainActor static func run() async {
         try expect(!start.desk.status.on && start.desk.erased != nil,"not deleted: \(start.desk.problem ?? "")")
         try await asks(.deleteRest) { await start.eraseCloud(rest:true) }
         try expect(start.settings && start.isOpen,"Settings closed")
+    }
+    await test("T-656 a yes from Face ID or Touch ID that arrives after a lock, or after Settings or the page closed, changes nothing, for every step of Settings") {
+        UserDefaults.standard.set(true,forKey:"cloudOffered"); defer { UserDefaults.standard.removeObject(forKey:"cloudOffered") }
+        var tried: Set<Ask> = []
+        for ask in Ask.settingsSteps { for late in ["in time","a lock","Settings closed","its page closed"] {
+            // Start Over needs a device that is not connected, Delete the iCloud Copy one that is alone, and Delete the Rest an
+            // erase that did not finish. "in time": the same step with nothing in between does change something.
+            let sky = try Sky(), chain = Chain(), alone = [.eraseCloud,.deleteRest].contains(ask), all = try (0..<(alone ? 1 : 2)).map { _ in try Gear(sky,chain) }
+            for each in all { try await each.open(); _ = try await each.visit.connect(secret); await each.sync() }
+            let gear = ask == .startOver ? try Gear(sky) : all[0]
+            _ = try await all[0].visit.save(demoCard("Alder"),adding:[demoPhoto("late")]); await settle(all)
+            nonisolated(unsafe) var copied: [String] = []
+            let scratch = try scratchFolder(); var phone = PhoneActions(); phone.scratch = { scratch }; phone.copy = { text,_ in copied.append(text) }
+            let model = try await settingsOpen(gear,phone)
+            if ask != .startOver { try await until("iCloud") { model.desk.status.on } }
+            if [.changeAccessPIN,.turnOffPIN].contains(ask) { try expect(await model.setPin(pinWrong,pinWrong),model.pin.problem ?? "") }
+            if ask == .deleteRest { chain.refuses = true; model.desk.page = .erase; await model.eraseCloud(); chain.refuses = false; try expect(model.desk.status.unfinished,"the erase finished: \(model.desk.problem ?? "")") }
+            // The page that the step is on.
+            switch ask {
+            case .showKey, .copyKey, .changeKey: model.desk.page = .password
+            case .setAccessPIN, .changeAccessPIN, .turnOffPIN: model.openPin(); await model.refreshPin()
+            case .export: model.openExport(); (model.backup.password,model.backup.again) = (exportPassword,exportPassword)
+            case .removeDevice: model.openDevices(); try await until("the devices") { model.desk.devices.count == 2 && !model.desk.loading }
+            case .startOver: model.desk.page = .connect
+            case .eraseCloud, .deleteRest: model.desk.page = .erase
+            default: break
+            }
+            _ = await model.session!.sync()
+            // What must stay: iCloud, the PIN, the key, the vault and the clipboard.
+            let on = model.desk.status.on, keys = chain.all.count, before = try files(sky), pin = gear.pins.seal, key = await model.backupPassword(), vault = try Data(contentsOf:gear.device.folder.vault), asked = gear.questions.asked.count
+            nonisolated(unsafe) let app = model
+            if late != "in time" { gear.questions.around = {
+                await MainActor.run {
+                    if late == "a lock" { app.lock() } else if late == "Settings closed" { app.settings = false } else if ask == .export { app.closeBackup() } else { app.desk.page = app.desk.page == nil ? .copies : nil }
+                }
+            } }
+            let other = model.desk.devices.first { !$0.isThis }
+            switch ask {
+            case .showKey: await model.showRecoveryKey()
+            case .copyKey: await model.copyRecoveryKey()
+            case .changeKey: model.desk.question = .changeKey; await model.answerCloud()
+            case .setAccessPIN, .changeAccessPIN: let done = await model.setPin(pinRight,pinRight); try expect(done == (late == "in time"),"\(ask), \(late): set is \(done)")
+            case .turnOffPIN: await model.turnOffPin()
+            case .export: await model.makeExport()
+            case .removeDevice: await model.askRemove(other!)
+            case .startOver: model.desk.question = .startOver; await model.answerCloud()
+            case .eraseCloud: await model.eraseCloud()
+            case .deleteRest: await model.eraseCloud(rest:true)
+            case .turnOffCloud: model.desk.question = .off; await model.answerCloud()
+            default: throw Failed(message:"\(ask) has no test here")
+            }
+            gear.questions.around = nil; tried.insert(ask)
+            try expect(gear.questions.asked.count == asked+1 && gear.questions.asked.last == ask.text,"\(ask) after \(late): asked \(gear.questions.asked.dropFirst(asked))")
+            if late == "in time" {
+                let now = await model.backupPassword(), shown = !copied.isEmpty || model.desk.key != nil || model.desk.question != nil || model.backup.file != nil
+                let changed = try files(sky) != before || gear.pins.seal != pin || now != key || model.desk.status.on != on || chain.all.count != keys
+                try expect(shown || changed,"\(ask) in time changed nothing: \(model.desk.problem ?? model.pin.problem ?? model.backup.problem ?? "")")
+                continue
+            }
+            try await Task.sleep(for:.milliseconds(60))
+            let name = "\(ask) after \(late)"
+            try expect(chain.all.count == keys,"\(name): iCloud Keychain changed")
+            try expect(try files(sky) == before,"\(name): iCloud changed"); try expect(gear.pins.seal == pin,"\(name): the Access PIN changed")
+            try expect(try Data(contentsOf:gear.device.folder.vault) == vault,"\(name): the vault changed"); try expect(copied.isEmpty && model.desk.key == nil && model.desk.question == nil,"\(name): something was copied, shown or asked")
+            try expect(try FileManager.default.contentsOfDirectory(atPath:scratch.path).isEmpty && model.backup.file == nil,"\(name): an export was written")
+            if late == "a lock" { try expect(!model.isOpen,"\(name): not locked") } else { let now = await model.backupPassword(); try expect(model.isOpen && now == key && model.desk.status.on == on,"\(name): the key or iCloud changed") }
+        } }
+        try expect(tried == Set(Ask.settingsSteps),"not every step: \(tried)")
+    }
+    await test("T-657 a lock between the yes and the write of the Access PIN writes nothing, and one that comes during the write waits for the whole of it") {
+        UserDefaults.standard.set(true,forKey:"cloudOffered"); defer { UserDefaults.standard.removeObject(forKey:"cloudOffered") }
+        for off in [false,true] {
+            let gear = try Gear(try Sky()), model = try await settingsOpen(gear)
+            if off { try expect(await model.setPin(pinWrong,pinWrong),model.pin.problem ?? "") }
+            let before = gear.pins.seal; model.openPin(); await model.refreshPin()
+            // After the answer the service looks whether the faces are still the same. The lock comes right then.
+            nonisolated(unsafe) let app = model
+            gear.faces.looks = { gear.faces.looks = nil; DispatchQueue.main.sync { MainActor.assumeIsolated { app.lock() } } }
+            if off { await model.turnOffPin() } else { let done = await model.setPin(pinRight,pinRight); try expect(!done,"it says the PIN is set") }
+            try expect(!model.isOpen && gear.pins.seal == before,"\(off ? "turned off" : "set") after the lock")
+        }
+        // The write has begun: ending waits until it is whole.
+        let pass = StepPass(); nonisolated(unsafe) var steps: [String] = []
+        let inside = DispatchSemaphore(value:0), done = DispatchSemaphore(value:0)
+        Thread.detachNewThread { try? pass.run { inside.signal(); Thread.sleep(forTimeInterval:0.2); steps.append("written") }; done.signal() }
+        inside.wait(); pass.end(); steps.append("ended"); done.wait()
+        try expect(steps == ["written","ended"] && !pass.holds,"\(steps)")
+        do { try pass.run { steps.append("late") }; throw Failed(message:"it ran after the end") } catch LockProblem.canceled {}
     }
     await test("T-639 Settings closes at the lock and forgets its secrets; closing it forgets them too; another app in front closes its page, not while a step runs; a card being sent stays until it is sent; an export is never written after the lock") {
         UserDefaults.standard.set(true,forKey:"cloudOffered"); defer { UserDefaults.standard.removeObject(forKey:"cloudOffered") }

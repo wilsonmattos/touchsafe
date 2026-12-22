@@ -181,7 +181,7 @@ struct CardCheckView: View {
     }
 }
 
-// The card went into a file on this Mac: it is not on its way until the person sends it.
+// The card went into a file of the person's own, on the Mac or in Files: it is not on its way until they send it.
 struct CardSaved: View {
     @Environment(AppModel.self) private var model
     var body: some View {

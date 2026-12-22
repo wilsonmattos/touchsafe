@@ -11,15 +11,18 @@ import Observation
 // That is about the copy here. How long a share opens on the other side is ShareRules.life. On the Mac the person can also
 // save the file where they like (Mac/SaveFile.swift): that copy is theirs, and TouchSafe never touches it again.
 
-// How the sending of a file ended. saved: into a file of the person's own (the Mac), so it is not on its way to anybody yet.
+// How the sending of a file ended. saved: into a file of the person's own (Save as File… on the Mac, Save to Files on an
+// iPhone or iPad), so it is not on its way to anybody yet.
 // closed: nothing was chosen, or it was canceled. failed: why, in plain words.
 enum SendEnd: Equatable, Sendable {
     case sent, saved, closed, failed(String)
     // What the share sheet of iOS says. Over only when it was sent (completed) or closed (no activity). nil: an activity that
-    // came back while the sheet is still up, which ends nothing.
-    init?(activity: Bool,completed: Bool) {
-        if completed { self = .sent } else if !activity { self = .closed } else { return nil }
+    // came back while the sheet is still up, which ends nothing. `activity`: the way that was chosen. Save to Files counts as
+    // completed there too, and any way that is not known here counts as sent.
+    init?(activity: String?,completed: Bool) {
+        if completed { self = activity == Self.saveToFiles ? .saved : .sent } else if activity == nil { self = .closed } else { return nil }
     }
+    static let saveToFiles = "com.apple.DocumentManagerUICore.SaveToFiles"      // iOS has no public name for it
 }
 
 @MainActor @Observable final class PeopleDesk {

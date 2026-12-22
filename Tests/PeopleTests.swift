@@ -3,6 +3,7 @@ import Foundation
 // The screens of sharing with a person, through AppModel (Core/PeopleModel.swift): People, a card that came, Send Your Card
 // Back, Share on an item, the file on its way out, and a share that came in. Software keys stand in for the Secure Enclave.
 
+private let message = "com.apple.UIKit.activity.Message", files = "com.apple.DocumentManagerUICore.SaveToFiles"     // what iOS calls two ways of its share sheet
 private let other = shareMade+60         // a clock a minute after the made-up cards, as DemoDevice's is
 
 @MainActor private func until(_ what: @autoclosure () -> String,seconds: Double = 20,_ ok: @MainActor () -> Bool) async throws {
@@ -229,15 +230,15 @@ enum PeopleTests { @MainActor static func run() async {
         }
         // Sent: the file goes at once, and the page once the panel has gone.
         var file = try await ready(), gone: (@MainActor () -> Void)?
-        model.shareReported(file,SendEnd(activity:true,completed:true)!) { gone = $0 }
+        model.shareReported(file,SendEnd(activity:message,completed:true)!) { gone = $0 }
         try expect(!FileManager.default.fileExists(atPath:file.path) && model.people.page == .share(id),"not erased, or the page went under the panel")
         gone?()
         try expect(model.people.page == nil && model.banner?.text == "Shared with Jamie Rivera","the page stays after the send")
         // An activity that came back, then the panel closed without sending: back at the choice, the file gone.
         file = try await ready()
-        try expect(SendEnd(activity:true,completed:false) == nil,"an activity that came back is an end")
+        try expect(SendEnd(activity:message,completed:false) == nil,"an activity that came back is an end")
         try expect(FileManager.default.fileExists(atPath:file.path) && model.people.outgoing == file,"an activity that came back ended it")
-        model.shareReported(file,SendEnd(activity:false,completed:false)!) { _ in }
+        model.shareReported(file,SendEnd(activity:nil,completed:false)!) { _ in }
         try expect(!FileManager.default.fileExists(atPath:file.path) && model.people.outgoing == nil && model.people.page == .share(id),"closing the panel did not end it")
         // The 5 minutes, here a moment.
         model.people.life = .milliseconds(300)
@@ -412,7 +413,12 @@ enum PeopleTests { @MainActor static func run() async {
         try await expect(model.cardWordsMatchAdds("Riley"),"the person cannot be added after the file went")
     }
 
-    await test("T-645 how a sending ended: a saved share never says Shared with, a card sent back says it is on its way only once a way reported it was sent, a save that failed says why and keeps the file for its time, and a late report changes nothing") {
+    await test("T-645 how a sending ended: a saved share never says Shared with, a card sent back says it is on its way only once a way reported it was sent, a save that failed says why and keeps the file for its time, and a late report changes nothing; Save to Files on an iPhone or iPad is saved, not sent") {
+        // What the share sheet of iOS says. A way without a known name counts as sent once it completed.
+        let ends: [(String?,Bool,SendEnd?)] = [(files,true,.saved),(message,true,.sent),("com.example.any",true,.sent),(nil,true,.sent),(nil,false,.closed),(files,false,nil),(message,false,nil)]
+        for (way,completed,end) in ends { try expect(SendEnd(activity:way,completed:completed) == end,"\(way ?? "no way"), completed \(completed): \(String(describing:SendEnd(activity:way,completed:completed)))") }
+        let (sheet,out) = (try String(contentsOfFile:"App/FileSheet.swift",encoding:.utf8),try String(contentsOfFile:"App/ShareOut.swift",encoding:.utf8))
+        try expect(sheet.contains("done(type?.rawValue,finished)") && out.contains("SendEnd(activity:activity,completed:completed)"),"the share sheet does not say which way was chosen")
         let (model,_,_) = try await sharingOpen()
         func there(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:url.path) }
         let riley = try someone("Riley Chen","people-riley-645")
@@ -425,12 +431,12 @@ enum PeopleTests { @MainActor static func run() async {
         model.cardReported(file,.failed("The disk is full."))
         try expect(!model.people.cardSent,"on its way after a save that failed")
         try expect(model.people.problem == "The disk is full." && there(file) && model.people.cardFile == file && !model.people.cardSaved,"a failed save")
-        model.cardReported(file,.saved)
+        model.cardReported(file,SendEnd(activity:files,completed:true)!)
         try expect(model.people.cardSaved && model.people.problem == nil && model.people.cardFile == nil && !there(file),"a saved card")
         try expect(!model.people.cardSent,"on its way after a save")
         // A share sheet closed without sending, and the end of the 5 minutes with nothing sent.
         model.sendReplyAgain()
-        model.cardReported(model.people.cardFile!,SendEnd(activity:false,completed:false)!)
+        model.cardReported(model.people.cardFile!,SendEnd(activity:nil,completed:false)!)
         try expect(!model.people.cardSent && model.people.cardFile == nil,"on its way after the share sheet closed without sending")
         model.people.life = .milliseconds(200)
         model.sendReplyAgain()
@@ -466,8 +472,16 @@ enum PeopleTests { @MainActor static func run() async {
         try expect(model.people.problem == "The disk is full." && model.people.outgoing == share && there(share) && model.people.ends != nil,"a failed save of a share")
         model.shareReported(file,.saved) { $0() }
         try expect(model.people.outgoing == share,"a report about another file ended the share")
-        model.shareReported(share,.saved) { $0() }
+        model.shareReported(share,SendEnd(activity:files,completed:true)!) { $0() }
         try expect(model.people.page == nil && !there(share) && model.banner?.text == "Saved a file for Riley Chen","a saved share says \(model.banner?.text ?? "nothing")")
+
+        // Send My Card, from Settings, by Save to Files: the page says that it is saved.
+        model.settings = true; model.openPeople(); try await until("People") { model.people.book.me != nil }
+        model.go(.sendCard); try await until("the card") { model.people.cardFile != nil && !model.people.working }
+        let card = model.people.cardFile!
+        model.cardReported(card,SendEnd(activity:files,completed:true)!)
+        try expect(model.people.cardSaved && !model.people.cardSent && !there(card) && model.people.step == .sendCard,"a card saved to Files from Send My Card")
+        for text in [PeopleWords.cardSaved,PeopleWords.savedBackNote("A")] { try expect(!text.contains("Mac"),"words of the Mac on an iPhone: \(text)") }
     }
 
     await test("T-650 the README, SECURITY.md and TESTING.md: a share opens for 24 hours, and in Messages on an iPhone or iPad the file goes to Files first; iOS still opens documents in place") {

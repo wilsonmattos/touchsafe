@@ -4,11 +4,12 @@ import UIKit
 // The system's share sheet with one file, at the place of the view that holds it: for a card or a share on its way to a
 // person (Core/PeopleShare.swift), through ShareOut (App/ShareOut.swift). The Mac hands files over in its own way.
 //
-// `done(activity, completed, closePanel)` reports what the sheet's handler said. AppModel.panelLeave says how the panel
-// leaves; a send is over only when it completed, or when the panel closed with no activity named.
+// `done(activity, completed, closePanel)` reports what the sheet's handler said, `activity` by the name iOS has for it.
+// AppModel.panelLeave says how the panel leaves; a send is over only when it completed, or when the panel closed with no
+// activity named.
 
 struct FileSheet: UIViewControllerRepresentable {
-    let file: URL, done: @MainActor (Bool,Bool,(@escaping @MainActor () -> Void) -> Void) -> Void
+    let file: URL, done: @MainActor (String?,Bool,(@escaping @MainActor () -> Void) -> Void) -> Void
     func makeCoordinator() -> Keeper { Keeper() }
     func makeUIViewController(context: Context) -> UIViewController {
         let place = UIViewController()
@@ -32,7 +33,7 @@ struct FileSheet: UIViewControllerRepresentable {
                 try? await Task.sleep(for:.milliseconds(100))
             }
             guard keeper.file == file else { return }
-            guard place.view.window != nil else { done(false,false) { $0() }; return }
+            guard place.view.window != nil else { done(nil,false) { $0() }; return }
             let sheet = UIActivityViewController(activityItems:[file],applicationActivities:nil)
             // A file on the clipboard would stay there and travel to nearby devices. The others have no use for it.
             sheet.excludedActivityTypes = [.copyToPasteboard,.saveToCameraRoll,.assignToContact,.print,.addToReadingList]
@@ -44,7 +45,7 @@ struct FileSheet: UIViewControllerRepresentable {
                 MainActor.assumeIsolated {
                     guard keeper.file == file else { return }
                     if finished || type == nil { keeper.sheet = nil }       // over: a lock must not close it again
-                    done(type != nil,finished) { gone in Keeper.leave(sheet,gone) }
+                    done(type?.rawValue,finished) { gone in Keeper.leave(sheet,gone) }
                 }
             }
             // Only the iPad shows the sheet as a popover. On the iPhone a source view has been reported to stop the

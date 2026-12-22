@@ -73,8 +73,9 @@ protocol VaultService: Sendable {
     func pinState() async -> PinState       // never asks
     func open(pin: String) async throws -> any VaultSession     // throws PinProblem, LockProblem or FaceChanged
     // Asks Face ID or Touch ID once more, with `reason`: setAccessPIN for a first PIN, changeAccessPIN for a new one.
-    func setPin(_ pin: String,for session: any VaultSession,asking reason: Ask) async throws
-    func turnOffPin() async throws
+    // `pass`: once it ended, also after the yes, nothing is written.
+    func setPin(_ pin: String,for session: any VaultSession,asking reason: Ask,while pass: StepPass) async throws
+    func turnOffPin(while pass: StepPass) async throws
     // Face ID or Touch ID once more, while the vault is open, before a PIN or a Social Security number is shown. Opens nothing.
     func confirm(_ reason: String) async throws
     // Without a question: throws LockProblem.newFace when a face or finger was added since the vault opened. Opens nothing.
@@ -84,9 +85,10 @@ extension VaultService {
     func eraseHere() async throws { throw Problem("Nothing can be erased here.") }
     func pinState() async -> PinState { .off }
     func open(pin: String) async throws -> any VaultSession { throw PinProblem.off }
-    func setPin(_ pin: String,for session: any VaultSession,asking reason: Ask) async throws { throw Problem("An Access PIN is not available here.") }
-    func setPin(_ pin: String,for session: any VaultSession) async throws { try await setPin(pin,for:session,asking:.setAccessPIN) }
-    func turnOffPin() async throws {}
+    func setPin(_ pin: String,for session: any VaultSession,asking reason: Ask,while pass: StepPass) async throws { throw Problem("An Access PIN is not available here.") }
+    func setPin(_ pin: String,for session: any VaultSession) async throws { try await setPin(pin,for:session,asking:.setAccessPIN,while:StepPass()) }
+    func turnOffPin(while pass: StepPass) async throws {}
+    func turnOffPin() async throws { try await turnOffPin(while:StepPass()) }
     func confirm(_ reason: String) async throws { throw Problem("\(unlockName) cannot be asked here.") }
     func stillKnown() async throws { throw LockProblem.faceUnread }          // nothing to look at is no answer
 }

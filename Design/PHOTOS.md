@@ -142,8 +142,14 @@ For somebody who lost the Recovery Key. A device that is not connected, and find
 
 1. A warning says what happens: what is in iCloud cannot be opened without the old Recovery Key, it is set aside and not erased, a device that still has the old key can still open its own items, and this device starts a new iCloud with a new Recovery Key. Start Over, or Cancel.
 2. Face ID or Touch ID. Without it nothing changes.
-3. Once iCloud's list is complete and every device file is here, every TouchSafe file in iCloud is moved, byte for byte, into a folder of its own inside the container, such as `Set Aside 2026-12-19 15.30.12/`: the device files first, then `History` and `Photos`. A new Recovery Key is made in the same step.
+3. Once iCloud's list is complete and every device file is here, every TouchSafe file in iCloud is moved, byte for byte, into a folder of its own inside the container, such as `Set Aside 2026-12-19 15.30.12/`: the device files first, then `History`, `Keys` and `Photos`. A new Recovery Key is made in the same step.
 4. This device connects with the new key. Its items and photos are kept and become the new iCloud, every photo it has is sent again, and the new key is shown at once with "Not saved yet".
+
+**Everything or nothing.** The new Recovery Key is made before anything moves. Then it is kept in the vault, or everything goes back: never neither, or every device would wait for a key that nobody has. It goes back when one move fails, when the vault cannot keep the key, and when the vault locks in between; an iPhone or iPad is asked for time to finish. The device files, which moved first, go back last, each in one step that fails when its place is taken, so nothing is ever moved over a file that came there meanwhile, and nothing is erased. Then the empty folder goes. What cannot go back stays in the folder, which is renamed to `Not Put Back …`, a name that stops no device. When that fails too, the page says that Start Over stopped halfway. In both cases Start Over is offered again, and it finishes.
+
+**Put back while another device had seen the folder.** That device stopped for the new key. It looks every few seconds whether its own key is still set aside, goes on with it by itself once it is not, and its page closes.
+
+**The app ended in the middle.** Nothing is undone at the next start. The device that began it finishes it: with Start Over while files of devices are left at the top, and with Turn On when there are none. Until then the devices of the old key keep their items and write nothing.
 
 **The folder that was set aside** is never read as anybody's iCloud again, never written to, and never erased: not by the 30 days, not by Delete for Good on any device, not by removing a device. Only Delete the iCloud Copy erases it, with everything else. Erasing in iCloud only ever names `Photos/<ID>` at the top. Only the salt at the start of each device file in there is read, to know which Recovery Keys were set aside.
 

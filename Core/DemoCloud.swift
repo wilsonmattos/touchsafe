@@ -40,7 +40,7 @@ struct DemoCloud: CloudService {
         return secret
     }
     func turnOn() async throws -> (secret: CloudSecret,made: Bool)? { (secret,true) }
-    func startOver() async throws -> CloudSecret { try? await Task.sleep(for:.seconds(0.5)); return secret }
+    func startOver(while pass: StepPass) async throws -> CloudSecret { try? await Task.sleep(for:.seconds(0.5)); return secret }
     func newKey() async throws -> CloudSecret { try? await Task.sleep(for:.seconds(0.5)); return secret }
     private var secret: CloudSecret { CloudSecret(password:Demo.password,salt:Data(count:32),key:Data(count:32)) }
 }

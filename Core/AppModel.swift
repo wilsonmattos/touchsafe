@@ -612,7 +612,7 @@ struct Banner: Equatable, Sendable {
     var opened: OpenedFile? { didSet { if oldValue != opened { FileCopies.erase(oldValue); coverAll() } } }
     @ObservationIgnored private var opening = false         // a file is being decrypted for the viewer or the share sheet
     // The settings are in front, People with them. Closing them, also by the lock, forgets what their pages held.
-    var settings = false { didSet { coverAll(); if oldValue, !settings { forgetSettings() } else if !settings, people.page == .people { endPeople() } } }
+    var settings = false { didSet { coverAll(); if oldValue, !settings { endSteps(); forgetSettings() } else if !settings, people.page == .people { endPeople() } } }
     let bin = TrashBin()                                            // the Trash, see TrashModel.swift
     let desk = CloudDesk()                                          // iCloud, see CloudModel.swift
     let backup = BackupDesk()                                       // export and import, see BackupModel.swift
@@ -636,6 +636,7 @@ struct Banner: Equatable, Sendable {
     @ObservationIgnored private var asksAtStart = false     // the app came to the front before start() ran
     @ObservationIgnored private var gate: (any VaultGate)?  // the vault is open behind it, after the enrolled faces changed
     @ObservationIgnored private var copies = 0
+    @ObservationIgnored private(set) var stepPass = StepPass()     // of the page of Settings in front now, see StepPass
     @ObservationIgnored var asking = 0                      // Face ID or Touch ID questions of confirm still open, see stepRuns
     // A file another app handed over is read within this many seconds, or given up: an iCloud Drive file that cannot
     // download never ends its read. Tests set a shorter wait and a read of their own. See receive.
@@ -652,6 +653,7 @@ struct Banner: Equatable, Sendable {
         self.services = services
         self.phone = phone
         people.pageChanged = { [weak self] in self?.settleOpening() }
+        desk.pageChanged = { [weak self] in self?.endSteps() }
     }
     var isOpen: Bool { phase == .open }
     var showsLock: Bool { !isOpen }
@@ -856,7 +858,10 @@ struct Banner: Equatable, Sendable {
             notice = Notice(title:"TouchSafe could not start again",text:error.localizedDescription)
         }
     }
+    // What a step that waits for Face ID or Touch ID asked for is gone: the vault locked, Settings closed or its page changed.
+    func endSteps() { stepPass.end(); stepPass = StepPass() }
     func lock() {
+        endSteps()
         visit += 1
         sheetGrace = nil
         gate = nil

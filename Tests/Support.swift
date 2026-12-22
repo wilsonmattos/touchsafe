@@ -29,10 +29,12 @@ func refuses(_ message: String,_ body: () async throws -> Void) async throws {
 @MainActor enum Checks {
     static let wanted = CommandLine.arguments.dropFirst().first
     static var passed = 0, failed = 0
+    static var begins: (String) -> Void = { _ in }      // told the name of each test that runs, for its time limit
 }
 @MainActor func test(_ name: String,_ body: @MainActor () async throws -> Void) async {
     if let wanted = Checks.wanted, name != wanted, !name.split(separator:" ").prefix(while:{ $0.hasPrefix("T-") }).contains(Substring(wanted)) { return }
     defer { fflush(stdout) }        // so that the last line before a crash is there
+    Checks.begins(name)
     do { try await body(); Checks.passed += 1; print("ok    ",name) }
     catch { Checks.failed += 1; print("FAILED",name,"-",(error as? Failed)?.message ?? error.localizedDescription) }
 }

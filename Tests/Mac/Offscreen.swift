@@ -89,15 +89,18 @@ import SwiftUI
     func says(_ words: String) -> Bool { spoken().contains { $0.label.contains(words) } }
     // The one button with this name, pressed as VoiceOver does: its own action runs. Without a pointer, and without a window on the screen.
     func press(_ name: String) async throws {
-        await settle()
-        let all = spoken(), named = all.filter { $0.role == "AXButton" && $0.label == name }
+        await turn()
+        var all = spoken(), named = all.filter { $0.role == "AXButton" && $0.label == name }
+        for _ in 0..<100 where named.isEmpty { await turn(); all = spoken(); named = all.filter { $0.role == "AXButton" && $0.label == name } }
         try expect(named.count == 1,"\(named.count) buttons are called \(name), among \(all.filter { $0.role == "AXButton" }.map(\.label))")
         let way = NSSelectorFromString("accessibilityPerformPress")
         guard let node = named.first?.node, node.responds(to:way) else { throw Failed(message:"\(name) cannot be pressed") }
         typealias Press = @convention(c) (NSObject,Selector) -> Bool
         try expect(unsafeBitCast(node.method(for:way),to:Press.self)(node,way),"\(name) did not take the press")
-        await settle()
+        await turn()
     }
+    // What just changed is on the page, without drawing it into a picture as settle does, which takes far longer.
+    func turn() async { for _ in 0..<3 { try? await Task.sleep(for:.milliseconds(10)); window.contentView!.superview!.layoutSubtreeIfNeeded() } }
     func close() { watch.stop(); model.lock(); window.contentView = nil; Updates.updater = nil }
 }
 
@@ -134,11 +137,36 @@ import SwiftUI
 }
 extension Demo { static func asTouch() { UserDefaults.standard.set(true,forKey:"touch") } }
 
+// A test that waits for good must fail, not hang: 5 minutes for each, however many there are, and 25 for the whole run. A
+// hosted Mac is several times slower than a desk's, and GitHub ends the job after 60.
+final class TimeLimit: @unchecked Sendable {
+    static let each = 300.0, whole = 1500.0
+    private let lock = NSLock()
+    private var name = "the start", since = ProcessInfo.processInfo.systemUptime
+    @MainActor static func start() {
+        let limit = TimeLimit(), began = limit.since
+        Checks.begins = { name in limit.lock.withLock { (limit.name,limit.since) = (name,ProcessInfo.processInfo.systemUptime) } }
+        Thread.detachNewThread {
+            while true {
+                Thread.sleep(forTimeInterval:1)
+                let (name,since) = limit.lock.withLock { (limit.name,limit.since) }
+                if let words = over(name,since:since,began:began,now:ProcessInfo.processInfo.systemUptime) { print("FAILED \(words)"); fflush(stdout); exit(1) }
+            }
+        }
+    }
+    static func over(_ name: String,since: Double,began: Double,now: Double) -> String? {
+        now-since > each ? "a test did not finish in 5 minutes: \(name)" : now-began > whole ? "the tests did not finish in 25 minutes" : nil
+    }
+}
+
 @main enum MacCheck {
     @MainActor static func main() async {
         NSApplication.shared.setActivationPolicy(.prohibited)       // no icon in the Dock, and no window can come to the front
-        Thread.detachNewThread { Thread.sleep(forTimeInterval:300); print("FAILED a test did not finish in 5 minutes"); exit(1) }
+        TimeLimit.start()
         StandInWays.place()
+        // One made-up display, and no mouse or keys: no test asks for the real ones.
+        WindowPlace.screens = { [ScreenArea(frame:CGRect(x:0,y:0,width:1512,height:982),visible:CGRect(x:0,y:53,width:1512,height:896))] }
+        WindowPlace.mouse = { .zero }; WindowPlace.pressed = { false }; WindowPlace.typing = { .zero }; WindowPlace.sinceKey = { 0 }; WindowPlace.sinceClick = { 0 }
         let words = Array(CommandLine.arguments.dropFirst())
         if words.first == "pictures", words.count >= 2 { await Pictures.take(URL(fileURLWithPath:words[1]),only:words.dropFirst(2).first); exit(0) }
         await MacTests.run()

@@ -257,11 +257,11 @@ final class DemoVault: VaultService, @unchecked Sendable {
         lock.withLock { proved = true }             // a right PIN trusts the new face, as the Recovery Key does
         return try handOut()
     }
-    func setPin(_ pin: String,for session: any VaultSession,asking reason: Ask) async throws {
+    func setPin(_ pin: String,for session: any VaultSession,asking reason: Ask,while pass: StepPass) async throws {
         try? await Task.sleep(for:.seconds(0.3))
-        try pins.set(pin,key:SymmetricKey(size:.bits256),header:Self.header)
+        try pass.run { try pins.set(pin,key:SymmetricKey(size:.bits256),header:Self.header) }
     }
-    func turnOffPin() async throws { try pins.turnOff() }
+    func turnOffPin(while pass: StepPass) async throws { try pass.run { try pins.turnOff() } }
     func confirm(_ reason: String) async throws { await DemoFaceSheet.ask() }
     func stillKnown() async throws {}                       // the faces of the simulator never change while it is open
 

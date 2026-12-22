@@ -26,19 +26,40 @@ class SafeWindow: NSWindow {
     }
     override func sendEvent(_ event: NSEvent) { if !desk.key(event) { super.sendEvent(event) } }
 
-    // Every way of opening it comes here: the start, the Dock, the Window menu, a file. One in the Dock comes back as macOS does it.
+    // Every way of opening it comes here, after WindowPlace was asked for the screen: the start, the Dock, the Window menu, a
+    // file. One in the Dock comes back as macOS does it.
     func open() {
         if isMiniaturized { deminiaturize(nil) } else { place() }
         makeKeyAndOrderFront(nil)
     }
-    var screenInUse: NSRect? { Placement.screenInUse }
+    private var placed: (size: NSSize,full: NSSize)?        // the size it was given here, and the one it has where there is room
+    private var macOSPlaces: Bool { isMiniaturized || styleMask.contains(.fullScreen) }
     // Only while it is not on the screen, so an open window never jumps. Hidden with the app counts as not there.
     func place() {
-        guard !isVisible || NSApp.isHidden, !isMiniaturized, !styleMask.contains(.fullScreen), let screen = screenInUse else { return }
-        setFrame(Placement.frame(Placement.size ?? usual,in:screen),display:false)
+        guard !isVisible || NSApp.isHidden, !macOSPlaces else { return }
+        let full = WindowPlace.size ?? usual
+        WindowPlace.open(self,full,least:Self.least)
+        placed = (frame.size,full)
     }
-    // The person let go of its edge: this size is theirs. Not the smaller one of a small screen, nor that of a full screen.
-    func keepSize() { if !styleMask.contains(.fullScreen) { Placement.size = frame.size } }
+    // A display came, went or changed. A window that is not open is placed when it opens.
+    func displaysChanged() {
+        guard isVisible, !macOSPlaces else { return }
+        // A size that somebody gave it since, also through macOS's own tiling, is its size now.
+        let full = placed.flatMap { $0.size == frame.size ? $0.full : nil } ?? frame.size
+        WindowPlace.keep(self,full,least:Self.least)
+        placed = (frame.size,full)
+    }
+    // macOS reports Zoom, and any animated change of size, as a live resize too. No mouse button is down when those start.
+    private var start: NSRect?
+    func resizeStarts() { start = WindowPlace.pressed() ? frame : nil }
+    // The person let go of an edge or a corner: the side they dragged is theirs, the other one stays as it was remembered.
+    func resizeEnds() {
+        defer { start = nil }
+        guard let start, !styleMask.contains(.fullScreen),
+              let size = Placement.chosen(from:start,to:frame,full:WindowPlace.size ?? usual,least:Self.least) else { return }
+        WindowPlace.size = size
+        placed = (frame.size,size)
+    }
 }
 
 // The content, and above it the cover with the lock screen. While the cover is there the content is
@@ -81,7 +102,8 @@ final class Stage: NSView, NSServicesMenuRequestor {
         if !needed, desk.front == .nothing { DispatchQueue.main.async { [desk] in desk.find(selecting:false) } }     // ready to type
     }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); show() }
-    override func viewDidEndLiveResize() { super.viewDidEndLiveResize(); (window as? SafeWindow)?.keepSize() }
+    override func viewWillStartLiveResize() { super.viewWillStartLiveResize(); (window as? SafeWindow)?.resizeStarts() }
+    override func viewDidEndLiveResize() { super.viewDidEndLiveResize(); (window as? SafeWindow)?.resizeEnds() }
 
     // Dropping. A picture may be dropped while another app is in front: the cover opens for as long as the drag is over the window.
     private func spot(_ drag: any NSDraggingInfo) -> Desk.Target? {

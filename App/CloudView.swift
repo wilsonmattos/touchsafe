@@ -174,6 +174,7 @@ private struct ConnectPage: View {
     // Only on a device that is not connected and finds files that it cannot open. A connected one turns iCloud off first.
     private var mayStartOver: Bool {
         guard !busy, !model.desk.status.on else { return false }
+        if model.desk.halfAside { return finding != .off }      // to finish it, whatever is left at the top
         switch finding { case .needsPassword(let n), .asksPassword(let n): return n > 0; default: return false }
     }
     private var waits: Bool { switch finding { case .looking, .downloading: return true; default: return false } }
