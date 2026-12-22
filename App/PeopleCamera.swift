@@ -1,0 +1,64 @@
+import SwiftUI
+
+// Scan Their Code on the iPhone and iPad: the camera, looking for a person's code on the other screen. Nothing it sees is kept.
+// Being there is the proof, so the person is added without the 6 words (AppModel.scanned).
+struct PeopleCamera: View {
+    static let exists = true            // the Mac has none, see Mac/PeopleWays.swift
+    @Environment(AppModel.self) private var model
+    @State private var camera: (any ScanCamera)?
+    @State private var state = Want.asking
+    private enum Want { case asking, refused, missing, running }
+    var body: some View {
+        Group {
+            switch state {
+            case .running:
+                if let camera {
+                    GeometryReader { space in CameraPicture(camera:camera,size:space.size) }
+                        .aspectRatio(1,contentMode:.fit)
+                        .clipShape(RoundedRectangle(cornerRadius:Metrics.corner,style:.continuous))
+                        .overlay { RoundedRectangle(cornerRadius:Metrics.corner,style:.continuous).strokeBorder(Theme.mint,lineWidth:3).padding(40) }
+                        .frame(maxWidth:420).frame(maxWidth:.infinity)
+                        .accessibilityElement().accessibilityLabel("Camera. Hold it over the code on their screen.")
+                }
+            case .refused:
+                VStack(alignment:.leading,spacing:14) {
+                    Text("TouchSafe may not use the camera. Allow it in Settings, or send your card instead.").font(.title3).foregroundStyle(Theme.ink).fixedSize(horizontal:false,vertical:true)
+                    BigButton("Open Settings",symbol:"gear",kind:.plain) { model.openSettings() }
+                }
+            case .missing:
+                Text("There is no camera here. Send your card instead.").font(.title3).foregroundStyle(Theme.ink).fixedSize(horizontal:false,vertical:true)
+            case .asking:
+                ProgressView().frame(maxWidth:.infinity,minHeight:200)
+            }
+        }
+        .task(id:model.showsCover) { if model.showsCover { stop() } else { await begin() } }
+        .onDisappear { stop() }
+    }
+    private func begin() async {
+        guard camera == nil else { return }
+        guard await model.mayScanCodes() else { state = .refused; return }
+        guard !model.showsCover, let made = model.codeCamera() else { if !model.showsCover { state = .missing }; return }
+        let finder = CodeFinder(), model = model
+        made.start({ image,at,_ in
+            guard let text = finder.look(image,at:at) else { return }
+            Task { @MainActor in await model.scanned(text) }
+        },trouble:{ _ in })
+        (camera,state) = (made,.running)
+    }
+    private func stop() { camera?.stop(); camera = nil; if state == .running { state = .asking } }
+}
+
+// Four looks a second at most, and the same code only once: a wrong one would otherwise be tried with every picture.
+private final class CodeFinder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var busy = false, last = 0.0, tried: Set<String> = []
+    func look(_ image: CGImage,at now: TimeInterval) -> String? {     // the time of the picture, from the camera
+        guard lock.withLock({ () -> Bool in if busy || now-last < 0.25 { return false }; busy = true; last = now; return true }) else { return nil }
+        let found = PersonCard.found(QRCodec.payloads(in:image))?.text
+        return lock.withLock {
+            busy = false
+            guard let found, tried.insert(found).inserted else { return nil }
+            return found
+        }
+    }
+}

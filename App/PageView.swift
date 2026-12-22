@@ -45,7 +45,7 @@ struct PageView: View {
         if shape == .side, !item.photos.isEmpty {
             // The card and its values beside its pictures.
             HStack(alignment:.top,spacing:32) {
-                VStack(spacing:0) { QuestionLine(item:item); head(item,shape); Details(item:item,shown:shown).padding(.top,24); ShareEntryButton(item:item); DeleteButton(item:item) }.frame(maxWidth:.infinity)
+                VStack(spacing:0) { QuestionLine(item:item); head(item,shape); Details(item:item,shown:shown).padding(.top,24); PersonShareButton(item:item); DeleteButton(item:item) }.frame(maxWidth:.infinity)
                 VStack(spacing:0) { PhotoTiles(item:item,columns:1); Notes(item:item,lines:notes) }.frame(maxWidth:.infinity).padding(.top,-20)
             }
             .padding(.horizontal,32).padding(.vertical,Metrics.gap)
@@ -61,7 +61,7 @@ struct PageView: View {
                 Details(item:item,shown:shown).padding(.top,shape == .narrow ? Metrics.gap : 24)
                 if item.valuesFirst { pictures.padding(.top,shape == .narrow ? 0 : 8) }
                 Notes(item:item,lines:notes).padding(.top,shape == .narrow ? 0 : 8)
-                ShareEntryButton(item:item)
+                PersonShareButton(item:item)
                 DeleteButton(item:item)
             }
             .padding(.horizontal,Metrics.gap).padding(.bottom,Metrics.gap)

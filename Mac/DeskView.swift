@@ -21,10 +21,11 @@ struct DeskView: View {
         .paper()
         .onGeometryChange(for:CGFloat.self) { $0.size.width } action: { room = $0 }
         .disabled(front != .nothing).accessibilityHidden(front != .nothing)
+        .overlay { if model.opensFile { OpeningFileView() } }       // between the unlock and the page of a file that opened the app
         .overlay { if let form = model.form { Card(wide:form.picksKind ? 560 : form.cutting != nil || form.checking != nil ? 760 : 860,high:form.picksKind ? 600 : 820) { DeskForm(form:form) } } }
         .cloudPages(when:!model.settings)
         .overlay { if model.settings { Card(wide:560) { SettingsView() } } }
-        .overlay { if model.entry.page != nil { Card(wide:600,high:820) { EntryPage() } } }
+        .overlay { if model.people.page != nil, model.people.page != .people { Card(wide:600,high:820) { PeoplePages() } } }
         .overlay { if let viewing = model.viewing { DeskViewer(viewing:viewing) } }
         .overlay { if let file = model.opened { DeskFileViewer(file:file).id(file.url) } }
         .sharing(when:true)

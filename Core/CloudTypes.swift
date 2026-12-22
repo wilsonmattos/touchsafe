@@ -112,6 +112,12 @@ struct KnownDevice: Identifiable, Equatable, Sendable {
     let id: UUID, name: String              // "iPhone", or "Another device"
     let isThis: Bool
     let lastSeen: Date?                     // to the day. nil: it has no file in iCloud right now
+    var off = false                         // its last word in iCloud says that iCloud was turned off there
+    // What Settings, Devices says under its name
+    var seen: String {
+        if off { return "iCloud is off there" }
+        return lastSeen.map { "Last used \($0.formatted(date:.abbreviated,time:.omitted))" } ?? "Not in iCloud right now"
+    }
     // Deleted pictures that it has not downloaded can be lost when somebody removes it too early.
     func wasUsedLately(_ now: Date) -> Bool { lastSeen.map { now.timeIntervalSince($0) < 30*86_400 } ?? false }
 }

@@ -35,30 +35,48 @@ enum ScanDesk {
             return ScanSight(at:at,cards:EdgeFinder.cards(in:image,raster,near:guide),brightness:raster.brightness,strained:strained,tall:raster.tall)
         }
     }
-    // `shape` is the step's shape the way the frame lies now.
-    static func finish(_ data: Data,_ step: ScanStep,shape: ScanShape? = nil,view: CGSize) async throws -> Finished {
+    // `shape` is the step's shape the way the frame lies now. `seen` is the card that the looks found, in widths of their
+    // picture, and `tall` how tall that picture was: the photo is of the same moment, so its card is that one.
+    static func finish(_ data: Data,_ step: ScanStep,shape: ScanShape? = nil,view: CGSize,seen: CardQuad? = nil,tall: CGFloat? = nil) async throws -> Finished {
         let shape = shape ?? step.shape
         return try await withCheckedThrowingContinuation { next in
-            queue.async { next.resume(with:Result { try autoreleasepool { try work(data,step,shape,view) } }) }
+            queue.async { next.resume(with:Result { try autoreleasepool { try work(data,step,shape,view,seen,tall) } }) }
         }
     }
     static let sharpest: CGFloat = 0.008        // a wider edge than this is blurred
-    private static func work(_ data: Data,_ step: ScanStep,_ shape: ScanShape,_ view: CGSize) throws -> Finished {
+    private static func work(_ data: Data,_ step: ScanStep,_ shape: ScanShape,_ view: CGSize,_ seen: CardQuad?,_ seenTall: CGFloat?) throws -> Finished {
         let image = try PictureEdit.upright(data,longest:6000), tall = CGFloat(image.height)/CGFloat(image.width)
         let window = ScanWindow(view:view,tall:tall,shape:shape), g = window.guide.insetBy(dx:-window.guide.width*0.06,dy:-window.guide.width*0.06)
-        let frame = CGRect(x:g.minX,y:g.minY/tall,width:g.width,height:g.height/tall).intersection(PictureEdit.whole)
         let middle = CGPoint(x:window.guide.midX,y:window.guide.midY), all = CGRect(x:0,y:0,width:1,height:tall).insetBy(dx:0.002,dy:0.002)
+        // The looks count only for a photo of their own shape, and only with a card of the step's shape.
+        let seen = seen.flatMap { quad in seenTall.map { abs($0-tall) < 0.01 } == true && shape.part(of:quad) != nil && quad.inside(all) ? quad : nil }
+        // Cut by hand: around the card that the looks found, or else the frame on the screen. As shares of the picture.
+        let around = seen.map { q -> CGRect in
+            let xs = q.corners.map(\.x), ys = q.corners.map(\.y), pad = q.long*0.02
+            return CGRect(x:xs.min()!-pad,y:ys.min()!-pad,width:xs.max()!-xs.min()!+2*pad,height:ys.max()!-ys.min()!+2*pad)
+        } ?? g
+        let frame = CGRect(x:around.minX,y:around.minY/tall,width:around.width,height:around.height/tall).intersection(PictureEdit.whole)
         func fitting(_ longest: Int) -> [FoundCard] {
             EdgeFinder.cards(in:image,near:window.guide,longest:longest).filter(\.isCertain).compactMap { card -> FoundCard? in
                 guard let part = shape.part(of:card.quad), part.inside(all) else { return nil }
                 var card = card; card.quad = part; return card
             }
         }
+        // The card the looks found, when the photo has it too.
+        func same(_ card: FoundCard) -> Bool {
+            guard let seen = seen else { return true }
+            return CardQuad.far(card.quad.middle,seen.middle) < 0.12*seen.long && abs(card.quad.area/max(seen.area,0.0001)-1) < 0.3
+        }
         // Large first, for the sharpest cut. When that finds no card, the size the looks of the camera were judged at: what
         // the screen called good is not thrown away because Vision may answer otherwise for a larger picture of the same card.
         // Then only one as large as a card that is not asked to come closer, so a box printed on a page is not taken for it.
-        let large = fitting(1600), least = max(window.guide.width,window.guide.height)*0.5
-        let found = large.isEmpty ? fitting(EdgeFinder.small).filter { $0.quad.long >= least } : large
+        // When neither has the card of the looks, its own edges are measured again close to where the looks saw them: a photo
+        // is processed more than the looks, and may darken the table next to a bright card, which hides it from the search.
+        let large = fitting(1600).filter(same), least = max(window.guide.width,window.guide.height)*0.5
+        var found = large.isEmpty ? fitting(EdgeFinder.small).filter { $0.quad.long >= least && same($0) } : large
+        if found.isEmpty, let seen = seen, let card = EdgeFinder.confirmed(seen,in:image,longest:1600), let part = shape.part(of:card.quad), part.inside(all) {
+            var card = card; card.quad = part; found = [card]
+        }
         guard let best = found.min(by:{ CardQuad.far($0.quad.middle,middle) < CardQuad.far($1.quad.middle,middle) }) else {
             // Paper on a table of nearly its own color has no edge to find. Then what lay in the frame is the picture, never a dead end.
             guard shape.paper, let inFrame = image.cropping(to:CGRect(x:frame.minX*CGFloat(image.width),y:frame.minY*CGFloat(image.height),
@@ -214,14 +232,16 @@ enum ScanDesk {
     func take(byHand: Bool = true) async {
         guard phase == .aiming, let camera = camera else { return }
         phase = .taking
-        let mine = run, step = step, shape = shape
+        let mine = run, step = step, shape = shape, seen = card, seenTall = tall
         do {
             let data = try await camera.take()
             guard mine == run else { return }
-            let done = try await ScanDesk.finish(data,step,shape:shape,view:place.now.0)
+            let done = try await ScanDesk.finish(data,step,shape:shape,view:place.now.0,seen:seen,tall:seenTall)
             guard mine == run else { return }
             tries += 1
-            if !byHand, tries < Self.most, done.card == nil || !done.sharp || done.framed { phase = .aiming; return }
+            // Only a picture that is not sharp is taken again by itself. Without a card there is nothing a second photo of the same
+            // moment would do better: the cutting screen comes at once, around the card the looks found, and never a row of snaps.
+            if !byHand, tries < Self.most, done.card != nil, !done.sharp || done.framed { phase = .aiming; return }
             tries = 0; taken += 1
             lastPrint = done.print
             halt()

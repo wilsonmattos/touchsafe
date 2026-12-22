@@ -6,7 +6,11 @@ import AppKit
 // takes it over, and the window is closed, put into the Dock or hidden. That is leaving on a desk.
 // Only covered: another app is in front. At a desk one value after the other goes into a form somewhere
 // else, and a finger for each of them would end in an app that is left open. One click brings it back.
-// Locked as well: three minutes without use, also while another app is in front.
+// Locked as well: three minutes without use, also while another app is in front. A click, a key, a scroll or a
+// movement is use, and so is a step at work (AppModel.stepRuns: a Touch ID question, iCloud, a file panel).
+// A lock closes Settings with what it held. Another app that stays in front for a second, with no step at work, closes
+// the page of Settings in front and what it held; the Settings list stays (AppModel.clickedAway). The
+// second is for Touch ID's own dialog, which can take the front for a moment.
 @MainActor final class Watch: NSObject {
     // Posted by the system for this app.
     static let workspace: [Notification.Name] = [
@@ -18,6 +22,8 @@ import AppKit
     private var model: AppModel { desk.model }
     private var last: Date, timer: Timer?, events: Any?
     var inFront: () -> Bool = { NSApp.isActive }
+    var awayWait: TimeInterval = 1          // seconds another app stays in front before Settings' page closes; tests set less
+    private var awayTurn = 0
 
     init(_ desk: Desk,workspace: NotificationCenter,everybody: NotificationCenter) {
         self.desk = desk
@@ -44,6 +50,7 @@ import AppKit
     }
     func stop() {
         timer?.invalidate()
+        awayTurn += 1
         if let events = events { NSEvent.removeMonitor(events) }
         for center in centers { center.removeObserver(self) }
     }
@@ -60,8 +67,28 @@ import AppKit
         model.moved(to:.background)
         desk.locked()
     }
-    func otherAppInFront() { model.moved(to:.inactive) }
+    func otherAppInFront() {
+        model.moved(to:.inactive)
+        checkAwayLater()
+    }
+    // Only the newest check counts: coming back or a new click-away ends the one before.
+    private func checkAwayLater() {
+        awayTurn += 1
+        let mine = awayTurn, wait = awayWait
+        Task { [weak self] in
+            try? await Task.sleep(for:.seconds(wait))
+            guard let self, self.awayTurn == mine else { return }
+            self.checkAway()
+        }
+    }
+    // A second later: still another app in front, and no step at work. A step at work is checked again a second after.
+    private func checkAway() {
+        guard !inFront() else { return }
+        if model.stepRuns { checkAwayLater(); return }
+        model.clickedAway()
+    }
     func back() {
+        awayTurn += 1
         // First the minutes: what is over stays closed, however the window comes back.
         if model.isOpen, overdue { left() }
         used()
@@ -78,6 +105,7 @@ import AppKit
     func tick() {
         model.tickPin()             // a wait for the Access PIN ends by itself
         guard model.isOpen else { return }
+        if model.stepRuns { last = model.now() }        // a step at work is use
         if !overdue { model.watchCloud(); return }           // also behind another app: what was added on the phone should be here
         if model.covered { left() } else { model.lock(); desk.locked() }
     }

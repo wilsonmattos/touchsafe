@@ -55,6 +55,23 @@ enum DeviceVault {
     static func pinKey(_ ctx: LAContext) throws -> SecureEnclave.P256.KeyAgreement.PrivateKey {
         try SecureEnclave.P256.KeyAgreement.PrivateKey(compactRepresentable:false,accessControl:pinAccess(),authenticationContext:ctx)
     }
+    // The two keys of sharing with a person (Core/ShareKeys.swift): this device only, while it is unlocked, and nobody is
+    // asked each time. They are used only inside a vault that is open already, and they open nothing of the vault.
+    static func shareAccess() throws -> SecAccessControl {
+        var error: Unmanaged<CFError>?
+        guard let rule = SecAccessControlCreateWithFlags(nil,kSecAttrAccessibleWhenUnlockedThisDeviceOnly,[.privateKeyUsage],&error) else {
+            _ = error?.takeRetainedValue()
+            throw Problem("Sharing could not be set up on this \(Device.name). Nothing was changed.")
+        }
+        return rule
+    }
+    // The key that receives shares, and the one that signs cards and shares. Made here beside their rule.
+    static func shareAgreeKey() throws -> SecureEnclave.P256.KeyAgreement.PrivateKey {
+        try SecureEnclave.P256.KeyAgreement.PrivateKey(compactRepresentable:false,accessControl:shareAccess())
+    }
+    static func shareSignKey() throws -> SecureEnclave.P256.Signing.PrivateKey {
+        try SecureEnclave.P256.Signing.PrivateKey(compactRepresentable:false,accessControl:shareAccess())
+    }
     // Opens the file, or makes a new device key when there is none. Nothing is
     // written here. The context decides how the person is asked.
     static func open(_ file: URL,context ctx: LAContext) throws -> (bytes: Data?,envelope: DeviceFile,key: SymmetricKey) {
@@ -111,8 +128,19 @@ enum DeviceVault {
         var env = envelope
         env.box = try seal(body,key:key,header:env.header)
         let data = try JSONEncoder().encode(env)
-        guard data.count <= sizeLimit, try read(DeviceFile.read(data),key:key) == body else {
+        // People are not in the vault file: they are in people.v1 beside it, see Core/ShareVault.swift.
+        var bare = body
+        bare.sharing = SharingBook()
+        guard data.count <= sizeLimit, try read(DeviceFile.read(data),key:key) == bare else {
             throw Problem("The vault could not be verified. Nothing was changed.")
+        }
+        // People are in people.v1, never in the vault file. They are written after the vault and its photos: a save that
+        // ends or fails before that leaves them as they were, so a share is never remembered as added while its item is not
+        // (VaultBody.taking). A save that changes only People leaves the vault file as it is and writes people.v1 alone.
+        let peopleChange = peopleDiffer(body.sharing,in:folder,envelope:env,key:key)
+        if peopleChange, photos.isEmpty, !keepPrevious, let original, (try? read(DeviceFile.read(original),key:key)) == bare {
+            try keepPeople(body.sharing,in:folder,envelope:env,key:key)
+            return original
         }
         do {
             for photo in photos { try folder.keepWaiting(photo) }
@@ -124,6 +152,9 @@ enum DeviceVault {
             throw error
         }
         photos.forEach { folder.finish($0.id) }
+        // The save has happened. People that cannot be written now stay as they were on the disk, and the next save writes
+        // them again (keepPeople compares with the file); with iCloud on, a share added meanwhile is remembered there as well.
+        if peopleChange { try? keepPeople(body.sharing,in:folder,envelope:env,key:key) }
         return data
     }
     // Clears up after a save that the app did not finish. Never while another visit is saving, and never

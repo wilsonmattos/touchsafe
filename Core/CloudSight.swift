@@ -55,6 +55,10 @@ struct CloudSight: Sendable {
 
 enum CloudWords {
     static var off: String { Device.now == .mac ? "iCloud Drive is off. Turn it on in System Settings, under your name, iCloud." : "iCloud Drive is off. Turn it on in Settings, under your name, iCloud, iCloud Drive." }
+    // On the Recovery Key page until Saved. Apple Passwords opens with the device passcode, so the key would be as safe as that.
+    static var keyNotSaved: String {
+        "Not saved yet. Save it now in a password manager that has its own password, not in Apple Passwords on this \(Device.name). Anyone who knows your \(Device.name) \(Device.passcode) can open that. Without the Recovery Key nobody can open your items when all your devices are lost, not even you."
+    }
     static let late = "The Recovery Key has not arrived from iCloud Keychain yet."
     static let wrong = "That Recovery Key does not open your TouchSafe files. Nothing was changed."
     static let downloading = "iCloud is still downloading your TouchSafe files. Try again in a minute."

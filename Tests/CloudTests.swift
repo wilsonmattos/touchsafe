@@ -200,16 +200,35 @@ private struct Three {
 }
 
 enum CloudTests { @MainActor static func run() async {
-    await test("T-344 a shared entry added on the phone is refused on the iPad after iCloud brought the news") {
-        let (_,all) = try await pair(), parts = EntryParts(words:Record.words(demoCard("Alder"))), sent = try scratchFolder().appendingPathComponent("one.\(EntryFile.fileEnding)")
-        let key = try await Task.detached { try EntryFile.write(parts,to:sent) }.value
-        let entry = try await Task.detached { try EntrySource.arrived(sent).open(key) }.value
-        _ = try await all[0].visit.accept(entry,as:UUID(),adding:[])
+    await test("T-611 People reach the owner's other device through iCloud, and a share added on the phone is refused on the iPad") {
+        let (_,all) = try await pair()
+        let phone = shareChip("cloud-phone"), pad = shareChip("cloud-pad")
+        try await all[0].visit.setName("Demo Owner")
+        try await all[0].visit.adoptKeys(phone); try await all[1].visit.adoptKeys(pad)
         await settle(all)
-        let (knows,titles) = (await all[1].visit.hasAccepted(entry.share),await all[1].visit.items().map(\.title))
-        try expect(knows && titles == ["Alder"],"the iPad did not learn of it")
-        do { _ = try await all[1].visit.accept(entry,as:UUID(),adding:[]); throw Failed(message:"the iPad added it again") } catch let problem as Problem { try expect(problem == EntryFile.again,problem.message) }
+        // The iPad has the owner's name and knows the phone, and the phone's card lists both devices.
+        let onPad = await all[1].visit.people()
+        try expect(onPad.me?.name == "Demo Owner" && onPad.siblings == [try shareKeys(phone)] && onPad.own == (try shareKeys(pad)),"the iPad has \(onPad)")
+        let card = try await all[0].visit.myCard(phone)
+        try expect(Set(card.devices) == Set([try shareKeys(phone),try shareKeys(pad)]),"the card lists \(card.devices.count) devices")
+        // A sender adds the owner from that card, and shares an item with the owner.
+        let sender = shareChip("cloud-sender")
+        var book = try shareOwner("Demo Sender",sender)
+        let (withOwner,owner) = try PersonShare.add(PersonCard(file:card.file),proven:true,in:book,device:UUID(),now:shareMade)
+        book = withOwner
+        let file = try PersonShare.seal(ShareItem(words:Record.words(demoCard("Alder"))),for:owner,in:book,me:sender,now:all[0].device.now).file
+        let received = try await all[0].visit.openShare(file,me:phone)
+        try expect(!received.known && received.cardCheck == .new,"the sender is known: \(received.sender)")
+        _ = try await all[0].visit.take(received,as:UUID(),adding:[])
+        await settle(all)
+        let titles = await all[1].visit.items().map(\.title), taken = await all[1].visit.people().taken
+        try expect(titles == ["Alder"] && taken[received.id] == received.until,"the iPad did not learn of it: \(titles), \(taken)")
+        do { _ = try await all[1].visit.openShare(file,me:pad); throw Failed(message:"the iPad opened it again") } catch let refusal as ShareRefusal { try expect(refusal == .taken,"\(refusal)") }
+        do { _ = try await all[1].visit.take(received,as:UUID(),adding:[]); throw Failed(message:"the iPad added it again") } catch let refusal as ShareRefusal { try expect(refusal == .taken,"\(refusal)") }
         await settle(all); let count = await all[0].visit.items().count; try expect(count == 1,"it came in twice")
+        // The sender never joined People by sharing.
+        let (phoneList,padList) = (await all[0].visit.people().list,await all[1].visit.people().list)
+        try expect(phoneList.isEmpty && padList.isEmpty,"a share added its sender")
     }
     await test("T-91 an item with its picture appears on the other device, and the list is there before") {
         let (sky,all) = try await pair()
@@ -501,6 +520,87 @@ enum CloudTests { @MainActor static func run() async {
         await model.copyRecoveryKey()
         try expect(copies.texts == [password] && copies.reach == [.nearbyDevices],"\(copies.texts.count) copies, reach \(copies.reach)")
         try expect(model.banner?.text == "Copied. Gone from the clipboard in 30 seconds.","the words: \(model.banner?.text ?? "none")")
+    }
+    // A share or a card that opens the app is read while Face ID runs; the page comes the moment the unlock is done.
+    await test("T-635 a share that opens the app appears the moment the unlock is done, never after iCloud answers, and not before") {
+        let (sky,all) = try await pair(), gear = all[0], me = shareChip("t635-owner")
+        // A share from Riley for this device, made now (the vault's clock).
+        let riley = shareChip("t635-riley"), card = try PersonShare.myCard(shareOwner("Riley Chen",riley),me:riley,now:shareMade).card
+        let file = try ShareFile.seal(ShareItem(words:Record.words(demoCard("Maple"))),to:[shareKeys(me)],from:"Riley Chen",card:card,made:shareMade,me:riley)
+        @MainActor func app() -> AppModel { AppModel(Services(vault:gear.service,pictures:ImagePictureCleaner(),cloud:gear.box,share:me)) }
+        // iCloud takes its time, as it does on a phone: every device file is late, so the first look of a visit waits 5 seconds.
+        sky.late = sky.names().filter { $0.hasPrefix("TouchSafe-") }
+        sky.asked = []
+        let model = app()
+        model.people.inbox = [file]             // read while Face ID ran
+        await model.start()
+        try await Task.sleep(for:.milliseconds(300))
+        try expect(!model.isOpen && model.people.page == nil && model.people.received == nil && !model.opensFile,"something of the share showed before the unlock")
+        model.moved(to:.active)
+        try await until("the unlock") { model.isOpen }
+        let unlocked = Date()
+        // From the unlock on, either the plain screen or the page is in front: the list never sits there waiting.
+        for _ in 0..<2500 where model.people.page != .received {
+            if model.people.page == nil && !model.opensFile { throw Failed(message:"the list showed between the unlock and the share page") }
+            try await Task.sleep(for:.milliseconds(1))
+        }
+        let took = Date().timeIntervalSince(unlocked)
+        try expect(!model.opensFile,"the plain screen stayed in front of the page")
+        print("NOTE T-635 unlock to share page: \(Int(took*1000)) ms")
+        try expect(model.people.page == .received && model.people.received?.item.title == "Maple","no share page: \(String(describing:model.people.page)) \(model.notice?.title ?? "")")
+        try expect(took < 0.5,"the share page took \(Int(took*1000)) ms after the unlock")
+        try await until("iCloud asked while it is held") { !sky.asked.isEmpty }       // else the test proves nothing
+        sky.late = []
+
+        // A file that is still being read when the unlock is done: the plain screen, then the page when the bytes are in.
+        let late = app()
+        late.people.reading = 1
+        await late.start(); try await Task.sleep(for:.milliseconds(100))
+        try expect(!late.opensFile && !late.isOpen,"the plain screen showed before the unlock")
+        late.moved(to:.active)
+        try await until("the unlock") { late.isOpen }
+        try expect(late.opensFile && late.people.page == nil,"no plain screen while the file is still being read")
+        late.people.reading = 0; late.people.inbox = [file]
+        await late.takeIncoming()
+        try expect(late.people.page == .received && !late.opensFile,"the page did not follow the plain screen: \(late.notice?.title ?? "")")
+
+        // The scene is still inactive after the yes (a Dynamic Island iPhone for a while): the cover hides everything, the page is
+        // made behind it at once and is the first thing there when the cover clears, never the list.
+        let cov = app()
+        cov.people.inbox = [file]
+        await cov.start()
+        cov.moved(to:.active); cov.moved(to:.inactive)
+        try await until("the unlock") { cov.isOpen }
+        try expect(cov.covered,"not unlocked under the cover")
+        for _ in 0..<2500 where cov.people.page != .received {
+            if cov.people.page == nil && !cov.opensFile { throw Failed(message:"the list was in front under the cover") }
+            try await Task.sleep(for:.milliseconds(1))
+        }
+        try expect(cov.people.page == .received && cov.covered,"the page waited for the cover: \(String(describing:cov.people.page))")
+        cov.moved(to:.active)
+        try await Task.sleep(for:.milliseconds(100))
+        try expect(!cov.covered && cov.people.page == .received && !cov.opensFile,"the cover clearing changed the page")
+        cov.takeWaitingFile()           // nothing waits and a page is up: no effect
+        try await Task.sleep(for:.milliseconds(50))
+        try expect(cov.people.page == .received && cov.notice == nil,"takeWaitingFile disturbed a page")
+
+        // A file that waited under the cover (taken by nobody yet) is taken when the cover clears.
+        let held = app()
+        await held.start()
+        held.moved(to:.active)
+        try await until("the unlock") { held.isOpen }
+        held.moved(to:.inactive)
+        held.people.inbox = [file]
+        held.settleOpening()
+        try expect(held.opensFile && held.people.page == nil,"no reading screen for the file that waits under the cover")
+        held.moved(to:.active)
+        try await until("the waiting file") { held.people.page == .received }
+        try expect(!held.opensFile,"the plain screen stayed after the page")
+        // Nothing waits and nothing is up: no effect either.
+        held.closeReceived()
+        held.takeWaitingFile()
+        try await Task.sleep(for:.milliseconds(50))
+        try expect(held.people.page == nil && held.notice == nil && !held.opensFile,"takeWaitingFile did something with nothing waiting")
     }
     // Opened, connected, and on the page of the Recovery Key in Settings, as somebody who finds the app open would be.
     func keyPage(_ gear: Gear,_ phone: PhoneActions = PhoneActions()) async throws -> AppModel {
@@ -1577,5 +1677,302 @@ enum CloudTests { @MainActor static func run() async {
         try await Task.sleep(for:.seconds(3.2))
         try expect(model.desk.question == nil && !model.showsCover,"the warning came later by itself")
         gear.questions.around = nil
+    }
+
+    // Settings since 1.6.0: the Recovery Key covers itself, says what it waits for, Devices and Daily
+    // Backups say that they look.
+    await test("T-614 the Recovery Key covers itself after five minutes while it is not saved and after two once it is, and a key shown again gets its whole time") {
+        try expect(CloudDesk().keyLife.saved == .seconds(120) && CloudDesk().keyLife.unsaved == .seconds(300),"the times")
+        try expect(CloudDesk.keyNote(saved:false) == "It covers itself when you touch it, and after five minutes." && CloudDesk.keyNote(saved:true) == "It covers itself when you touch it, and after two minutes.","the words")
+        // A key that was just made is shown at once, and covers itself too.
+        let gear = try Gear(try Sky()), made = AppModel(Services(vault:gear.service,pictures:ImagePictureCleaner(),cloud:gear.box))
+        made.desk.keyLife = (.milliseconds(300),.milliseconds(900))
+        await made.start(); made.moved(to:.active); await made.takeStep(); await made.startCloud()
+        try expect(made.desk.key != nil && made.desk.page == .password,"the new key is not shown")
+        try await Task.sleep(for:.milliseconds(500)); try expect(made.desk.key != nil,"a key not saved yet went after the time of a saved one")
+        try await until("the new key covers itself") { made.desk.key == nil }
+        // Shown after a yes, not saved yet.
+        let model = try await keyPage(try Gear(try Sky())); model.desk.keyLife = (.milliseconds(300),.milliseconds(900))
+        try expect(!model.desk.status.passwordSaved,"saved already")
+        await model.showRecoveryKey(); try expect(model.desk.key != nil,"not shown")
+        try await until("covers itself") { model.desk.key == nil }
+        // Shown, covered by a touch and shown again: the time of the first never covers the second early.
+        await model.showRecoveryKey(); try await Task.sleep(for:.milliseconds(600)); model.hideRecoveryKey(); await model.showRecoveryKey()
+        try await Task.sleep(for:.milliseconds(500)); try expect(model.desk.key != nil,"the time of the first showing covered the second")
+        model.hideRecoveryKey()
+        // Saved: the shorter time.
+        await model.passwordIsSaved(); try await until("saved") { model.desk.status.passwordSaved }
+        model.desk.page = .password; await model.showRecoveryKey(); try expect(model.desk.key != nil && model.desk.status.passwordSaved,"not shown once saved")
+        try await Task.sleep(for:.milliseconds(700)); try expect(model.desk.key == nil,"a saved key stayed for the longer time")
+    }
+    await test("T-615 a recording or mirroring covers the Recovery Key and a shown File Password, and both stay covered after it; a lock takes the key away") {
+        let gear = try Gear(try Sky()), model = try await keyPage(gear)
+        await model.showRecoveryKey(); try expect(model.desk.key != nil,"not shown")
+        model.recorded(true); try expect(model.desk.key == nil && model.showsCover,"the key is in view in a recording")
+        model.recorded(false); try expect(model.desk.key == nil,"the key came back by itself after the recording")
+        model.openExport(); model.backup.password = "alder-birch-cedar"; model.backup.shown = true
+        model.recorded(true); try expect(!model.backup.shown && model.backup.password == "alder-birch-cedar","the File Password is shown in a recording, or what was typed went")
+        model.recorded(false); try expect(!model.backup.shown,"the File Password came back by itself")
+        model.closeBackup()
+        await model.showRecoveryKey(); try expect(model.desk.key != nil,"not shown after the recording")
+        model.lock(); try expect(model.desk.key == nil && !model.desk.waiting,"something of the key stays after the lock")
+    }
+    await test("T-616 while Show Recovery Key waits for Face ID or Touch ID the page says so, a second touch asks nothing more, and after a yes or a no it is gone") {
+        let gear = try Gear(try Sky()), model = try await keyPage(gear)
+        let seen = Copies()
+        // While the question is open: what the page shows, and a second touch of Show Recovery Key.
+        gear.questions.around = { await MainActor.run { seen.texts.append(model.desk.waiting ? "waiting" : "not") }; if await MainActor.run(body:{ seen.texts.count }) == 1 { await model.showRecoveryKey() } }
+        let before = gear.questions.asked.count
+        await model.showRecoveryKey()
+        try expect(seen.texts == ["waiting"] && gear.questions.asked.count == before+1,"\(seen.texts), asked \(gear.questions.asked.count-before) times")
+        try expect(!model.desk.waiting && model.desk.key != nil,"still waiting after the yes, or nothing shown")
+        model.hideRecoveryKey(); gear.questions.refused = [.showKey]
+        await model.showRecoveryKey(); try expect(!model.desk.waiting && model.desk.key == nil,"still waiting after the no")
+        gear.questions.around = nil
+    }
+    await test("T-617 Devices and Daily Backups open at once and say that they look in iCloud until they have read it; another device that turned iCloud off says so") {
+        let (_,all) = try await pair(2), gear = all[0]; await settle(all)
+        let model = AppModel(Services(vault:gear.service,pictures:ImagePictureCleaner(),cloud:gear.box))
+        await model.start(); model.moved(to:.active); await model.takeStep(); try await until("open") { model.isOpen }
+        model.settings = true; model.openDevices()
+        try expect(model.desk.page == .devices && model.desk.loading,"Devices does not open at once")
+        try await until("the devices") { !model.desk.loading && model.desk.devices.count == 2 }
+        var other = model.desk.devices.first { !$0.isThis }!
+        try expect(!other.off,other.seen)
+        model.desk.page = nil; model.openCopies()
+        try expect(model.desk.page == .copies && model.desk.loading,"Daily Backups does not open at once")
+        try await until("the backups") { !model.desk.loading }
+        // Turned off there, with Keep the iCloud Copy.
+        model.desk.page = nil
+        try await all[1].visit.disconnect()
+        var tries = 0
+        while model.desk.devices.first(where:{ !$0.isThis })?.off != true, tries < 200 {
+            tries += 1
+            model.syncNow(); try await Task.sleep(for:.milliseconds(50)); model.openDevices(); try await until("the devices") { !model.desk.loading }
+        }
+        other = model.desk.devices.first { !$0.isThis }!
+        try expect(other.seen == "iCloud is off there","\(other.seen)")
+        try expect(KnownDevice(id:UUID(),name:"iPad",isThis:false,lastSeen:nil).seen == "Not in iCloud right now","never seen")
+        // A lock while it reads.
+        model.desk.page = nil; model.openDevices(); model.lock()
+        try expect(model.desk.page == nil && !model.desk.loading,"the page or its waiting stays after the lock")
+    }
+    await test("T-618 the Recovery Key page, not saved yet, says to keep it in a password manager with its own password and not in Apple Passwords") {
+        let was = Device.now; defer { Device.now = was }
+        Device.now = .phone
+        try expect(CloudWords.keyNotSaved == "Not saved yet. Save it now in a password manager that has its own password, not in Apple Passwords on this iPhone. Anyone who knows your iPhone passcode can open that. Without the Recovery Key nobody can open your items when all your devices are lost, not even you.",CloudWords.keyNotSaved)
+        Device.now = .mac
+        try expect(CloudWords.keyNotSaved.contains("not in Apple Passwords on this Mac. Anyone who knows your Mac password can open that."),CloudWords.keyNotSaved)
+    }
+
+    // Settings and Face ID or Touch ID: when it asks, and what closes it. Every question is counted.
+    @MainActor func settingsOpen(_ gear: Gear,_ phone: PhoneActions = PhoneActions()) async throws -> AppModel {
+        let model = AppModel(Services(vault:gear.service,pictures:ImagePictureCleaner(),cloud:gear.box,share:shareChip("settings-\(UUID().uuidString)")),phone:phone)
+        await model.start(); model.moved(to:.active); await model.takeStep(); try await until("open") { model.isOpen }
+        model.desk.page = nil           // an offer of the Access PIN or of iCloud
+        try await model.session!.setName("Demo Owner")
+        model.settings = true
+        return model
+    }
+    // Every page of Settings, opened and closed, with what each reads first.
+    @MainActor func everyPage(_ model: AppModel) async throws {
+        model.settings = true
+        model.openDevices(); try await until("the devices") { !model.desk.loading }
+        model.desk.page = nil; model.openCopies(); try await until("the backups") { !model.desk.loading }
+        model.desk.page = .password
+        model.desk.page = nil; model.openPin(); await model.refreshPin(); model.closePin()
+        model.openErase(); try await until("the check") { model.desk.erase != nil || !model.desk.status.on }
+        model.desk.page = nil
+        model.openExport(); model.closeBackup(); model.openImport(); model.closeBackup()
+        model.openPeople(); try await until("People") { model.people.book.me != nil }
+        model.go(.add); model.go(.list); model.closePeople()
+    }
+    await test("T-637 Settings and every page in it ask no Face ID or Touch ID while the vault is open, also when the Access PIN opened it; only the steps of Settings still ask, never taking the Access PIN") {
+        UserDefaults.standard.set(true,forKey:"cloudOffered"); defer { UserDefaults.standard.removeObject(forKey:"cloudOffered") }
+        let (_,all) = try await pair(2), gear = all[0]; await settle(all)
+        let model = try await settingsOpen(gear)
+        var before = gear.questions.asked.count
+        try await everyPage(model)
+        try expect(gear.questions.asked.count == before,"a page asked: \(gear.questions.asked.dropFirst(before))")
+        // Closed and opened again while the vault is open: nothing asks.
+        model.settings = false; try await everyPage(model)
+        try expect(gear.questions.asked.count == before,"opening Settings again asked: \(gear.questions.asked.dropFirst(before))")
+        // A lock closes Settings. Only the vault's own unlock asks, once; Settings and its pages ask nothing after it.
+        model.lock()
+        try expect(!model.settings && model.desk.page == nil && model.backup.page == nil && model.people.page == nil,"Settings stayed open through the lock")
+        await model.unlock(); try await until("open again") { model.isOpen }
+        try expect(Array(gear.questions.asked.dropFirst(before)) == [Ask.open.text],"the unlock: \(gear.questions.asked.dropFirst(before))")
+        before = gear.questions.asked.count
+        try await everyPage(model)
+        try expect(gear.questions.asked.count == before,"a page asked after the unlock: \(gear.questions.asked.dropFirst(before))")
+        // Face ID says no and the Access PIN opens the vault: Settings and its pages open, and ask nothing.
+        try expect(await model.setPin(pinRight,pinRight),"no Access PIN: \(model.pin.problem ?? "")")
+        model.lock(); gear.questions.refused = [.open]
+        await model.unlock(); try await until("the PIN offered") { model.offersPin }
+        model.usePin(); await model.open(pin:pinRight); try expect(model.isOpen,"the Access PIN did not open the vault")
+        before = gear.questions.asked.count
+        try await everyPage(model)
+        try expect(gear.questions.asked.count == before,"a page asked after the Access PIN: \(gear.questions.asked.dropFirst(before))")
+        // A step of Settings still asks Face ID or Touch ID, and a no shows nothing: the Access PIN is never asked in its place.
+        model.desk.page = .password; gear.questions.refused = [.open,.showKey]
+        await model.showRecoveryKey()
+        try expect(Array(gear.questions.asked.dropFirst(before)) == [Ask.showKey.text] && model.desk.key == nil && !model.pin.entry && model.isOpen && model.settings,"a refused step: \(gear.questions.asked.dropFirst(before)), shown \(model.desk.key != nil), PIN \(model.pin.entry)")
+        gear.questions.refused = []
+        await model.showRecoveryKey()
+        try expect(model.desk.key != nil && gear.questions.asked.count == before+2,"the yes showed nothing")
+    }
+    await test("T-638 exactly the steps of Settings ask Face ID or Touch ID, once each time, in their own words; Delete the iCloud Copy asks once in all, at the delete; a no changes nothing and keeps Settings open") {
+        UserDefaults.standard.set(true,forKey:"cloudOffered"); defer { UserDefaults.standard.removeObject(forKey:"cloudOffered") }
+        let wanted: [Ask] = [.showKey,.copyKey,.changeKey,.setAccessPIN,.changeAccessPIN,.turnOffPIN,.export,.removeDevice,.startOver,.eraseCloud,.deleteRest,.turnOffCloud]
+        try expect(Ask.settingsSteps == wanted,"the steps: \(Ask.settingsSteps)")
+        let phrases = Ask.settingsSteps.map(\.phrase)
+        try expect(Set(phrases).count == phrases.count && phrases.allSatisfy { !$0.contains("\u{2014}") && !$0.contains("\u{2013}") },"\(phrases)")
+        try expect(Ask.changeAccessPIN.phrase == "change your Access PIN" && Ask.deleteRest.phrase == "delete the rest of the iCloud copy" && Ask.turnOffCloud.phrase == "turn off iCloud","the new words")
+        let (_,all) = try await pair(2), gear = all[0]
+        _ = try await gear.visit.save(demoCard("Alder"),adding:[]); await settle(all)
+        let scratch = try scratchFolder(); var phone = PhoneActions(); phone.scratch = { scratch }
+        let model = try await settingsOpen(gear,phone)
+        // One step, done by `run`: exactly one question, with its own words. A page after it asks nothing.
+        @MainActor func once(_ ask: Ask,_ run: @MainActor () async throws -> Void) async throws {
+            let before = gear.questions.asked.count
+            try await run()
+            try expect(Array(gear.questions.asked.dropFirst(before)) == [ask.text],"\(ask): asked \(gear.questions.asked.dropFirst(before))")
+            let page = model.desk.page
+            model.openDevices(); try await until("the devices") { !model.desk.loading }
+            model.desk.page = page
+            try expect(gear.questions.asked.count == before+1,"a page after \(ask) asked")
+        }
+        for _ in 0..<2 {
+            try await once(.showKey) { model.desk.page = .password; model.hideRecoveryKey(); await model.showRecoveryKey(); try expect(model.desk.key != nil,"not shown") }
+            try await once(.copyKey) { model.desk.page = .password; await model.copyRecoveryKey() }
+            try await once(.changeKey) { model.desk.page = .password; model.desk.question = .changeKey; await model.answerCloud(); try expect(model.desk.problem == nil,model.desk.problem ?? "") }
+        }
+        await model.refreshPin()
+        try await once(.setAccessPIN) { try expect(await model.setPin(pinRight,pinRight),model.pin.problem ?? "") }
+        try await once(.changeAccessPIN) { try expect(await model.setPin(pinWrong,pinWrong),model.pin.problem ?? "") }
+        try await once(.changeAccessPIN) { try expect(await model.setPin(pinRight,pinRight),model.pin.problem ?? "") }
+        try await once(.turnOffPIN) { await model.turnOffPin(); try expect(model.pin.state == .off,"\(model.pin.state)") }
+        try await once(.setAccessPIN) { try expect(await model.setPin(pinRight,pinRight),model.pin.problem ?? "") }
+        for _ in 0..<2 {
+            try await once(.export) {
+                model.openExport(); (model.backup.password,model.backup.again) = (exportPassword,exportPassword); await model.makeExport()
+                guard case .ready = model.backup.stage else { throw Failed(message:"no export: \(model.backup.problem ?? "")") }
+                model.closeBackup()
+            }
+        }
+        model.openDevices(); try await until("the devices") { model.desk.devices.count == 2 && !model.desk.loading }
+        let other = model.desk.devices.first { !$0.isThis }!
+        try await once(.removeDevice) { await model.askRemove(other); try expect(model.desk.question == .remove(other),"no warning") }
+        model.desk.question = nil
+        try await once(.removeDevice) {
+            await model.askRemove(other)
+            await model.answerCloud()               // Remove on the warning asks nothing more
+            try await until("removed") { model.desk.devices.count == 1 }
+        }
+        // A no to Turn Off iCloud leaves it on and Settings open; a yes turns it off.
+        gear.questions.refused = [.turnOffCloud]
+        try await once(.turnOffCloud) { model.desk.question = .off; await model.answerCloud() }
+        try expect(model.desk.status.on && model.settings && model.isOpen,"a no turned iCloud off")
+        gear.questions.refused = []
+        try await once(.turnOffCloud) { model.desk.question = .off; await model.answerCloud(); try expect(!model.desk.status.on,"still on") }
+
+        // Start Over, Delete the iCloud Copy and Delete the Rest, on a device whose iCloud does not open with what it has.
+        let sky = try Sky(), old = try Gear(sky); try await old.open(); _ = try await old.visit.connect(secret); await old.sync()
+        let fresh = try Gear(sky), start = try await settingsOpen(fresh)
+        @MainActor func asks(_ ask: Ask,_ run: @MainActor () async -> Void) async throws {
+            let before = fresh.questions.asked.count
+            await run()
+            try expect(Array(fresh.questions.asked.dropFirst(before)) == [ask.text],"\(ask): asked \(fresh.questions.asked.dropFirst(before))")
+        }
+        for _ in 0..<2 { try await asks(.startOver) { start.desk.page = .connect; start.desk.question = .startOver; await start.answerCloud() } }
+        try expect(start.desk.status.on,"Start Over did not turn iCloud on: \(start.desk.problem ?? "")")
+        // Opening Delete the iCloud Copy only reads; the Delete on it asks, once in all.
+        let before = fresh.questions.asked.count
+        start.desk.page = nil; start.desk.question = .off; start.openErase(); try await until("the check") { start.desk.erase != nil }
+        try expect(fresh.questions.asked.count == before && start.desk.page == .erase,"opening its page asked")
+        try await asks(.eraseCloud) { await start.eraseCloud() }
+        try expect(!start.desk.status.on && start.desk.erased != nil,"not deleted: \(start.desk.problem ?? "")")
+        try await asks(.deleteRest) { await start.eraseCloud(rest:true) }
+        try expect(start.settings && start.isOpen,"Settings closed")
+    }
+    await test("T-639 Settings closes at the lock and forgets its secrets; closing it forgets them too; another app in front closes its page, not while a step runs; a card being sent stays until it is sent; an export is never written after the lock") {
+        UserDefaults.standard.set(true,forKey:"cloudOffered"); defer { UserDefaults.standard.removeObject(forKey:"cloudOffered") }
+        let (_,all) = try await pair(2), gear = all[0]
+        _ = try await gear.visit.save(demoCard("Alder"),adding:[]); await settle(all)
+        let scratch = try scratchFolder(); var phone = PhoneActions(); phone.scratch = { scratch }
+        let model = try await settingsOpen(gear,phone)
+        @MainActor func again() async throws { await model.unlock(); try await until("open again") { model.isOpen }; model.desk.page = nil; model.settings = true }
+        // A typed File Password and a finished export.
+        model.openExport(); (model.backup.password,model.backup.again) = (exportPassword,exportPassword)
+        model.lock()
+        try expect(!model.settings && model.backup.page == nil && model.backup.password.isEmpty && model.backup.again.isEmpty,"the File Password stayed through the lock")
+        try await again()
+        model.openExport(); (model.backup.password,model.backup.again) = (exportPassword,exportPassword); await model.makeExport()
+        guard case .ready = model.backup.stage, let file = model.backup.file else { throw Failed(message:"no export: \(model.backup.problem ?? "")") }
+        model.lock()
+        let place = try scratchFolder().appendingPathComponent("kept.touchsafe")
+        model.exportMoved(.success(place))          // the save panel answers after the lock
+        try expect(!FileManager.default.fileExists(atPath:file.path) && !FileManager.default.fileExists(atPath:place.path) && model.backup.stage == .asking && model.backup.page == nil,"the export outlived the lock")
+        // A shown Recovery Key, People, the PIN page with its words.
+        try await again()
+        model.desk.page = .password; await model.showRecoveryKey(); try expect(model.desk.key != nil,"no key")
+        model.lock()
+        try expect(model.desk.key == nil && model.desk.page == nil && !model.settings,"the key stayed through the lock")
+        try await again()
+        model.openPeople(); try await until("People") { model.people.book.me != nil }
+        model.lock(); try expect(model.people.page == nil && !model.settings,"People stayed through the lock")
+        // Done: Settings closes and forgets what a page held.
+        try await again()
+        model.openExport(); (model.backup.password,model.backup.again) = (exportPassword,exportPassword)
+        model.settings = false
+        try expect(model.backup.page == nil && model.backup.password.isEmpty,"closing Settings kept the File Password")
+
+        // Another app in front (the Mac's click-away): the page closes with what it held, and the Settings list stays.
+        model.settings = true
+        model.openExport(); (model.backup.password,model.backup.again) = (exportPassword,exportPassword)
+        model.backup.picking = true                 // the save panel is open: a step at work
+        model.clickedAway()
+        try expect(model.backup.page == .export && model.backup.password == exportPassword,"a click-away closed the page under a file panel")
+        model.backup.picking = false
+        model.clickedAway()
+        try expect(model.settings && model.backup.page == nil && model.backup.password.isEmpty && model.isOpen,"a click-away: page \(String(describing:model.backup.page)), Settings \(model.settings)")
+        model.desk.page = .password; await model.showRecoveryKey()
+        model.clickedAway()
+        try expect(model.settings && model.desk.page == nil && model.desk.key == nil,"the key stayed after a click-away")
+        // Touch ID's dialog in front of the app is a step at work: a click-away then changes nothing.
+        model.desk.page = .password
+        gear.questions.around = { await MainActor.run { model.clickedAway() } }
+        await model.showRecoveryKey()
+        gear.questions.around = nil
+        try expect(model.desk.page == .password && model.desk.key != nil,"a click-away during Touch ID closed the page")
+        model.clickedAway()
+        // A card that the share menu is still sending stays until the sending is over, Settings closes or the vault locks.
+        @MainActor func sending() async throws -> URL {
+            model.settings = true; model.openPeople(); try await until("People") { model.people.book.me != nil }
+            model.go(.sendCard); try await until("the card") { model.people.cardFile != nil && !model.people.working }
+            let card = model.people.cardFile!
+            model.clickedAway()
+            try expect(model.people.page == nil && model.settings && model.keptUntilSent == [card] && FileManager.default.fileExists(atPath:card.path),"the card being sent was erased by a click-away")
+            return card
+        }
+        var card = try await sending()
+        try expect(model.sendingOver(card) && !FileManager.default.fileExists(atPath:card.path) && model.keptUntilSent.isEmpty,"the card stayed after it was sent")
+        try expect(!model.sendingOver(card),"a second report did something")
+        card = try await sending(); model.settings = false
+        try expect(!FileManager.default.fileExists(atPath:card.path) && model.keptUntilSent.isEmpty,"the card stayed after Settings closed")
+        card = try await sending(); model.lock()
+        try expect(!FileManager.default.fileExists(atPath:card.path) && model.keptUntilSent.isEmpty,"the card stayed after the lock")
+
+        // Three minutes without use close Settings with the vault; a step at work is use.
+        try await again()
+        var clock = Date(timeIntervalSince1970:1_900_000_000)
+        model.now = { clock }; model.touched()
+        model.openExport(); (model.backup.password,model.backup.again) = (exportPassword,exportPassword); model.backup.picking = true
+        clock += 170; model.tick(); clock += 170; model.tick()
+        try expect(model.isOpen && model.settings,"locked while a file panel was open")
+        model.backup.picking = false
+        clock += 179; model.tick(); try expect(model.isOpen,"too early")
+        clock += 2; model.tick()
+        try expect(!model.isOpen && !model.settings && model.backup.password.isEmpty,"three minutes without use left Settings open")
     }
 } }

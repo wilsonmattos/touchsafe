@@ -17,8 +17,18 @@ import Observation
     fileprivate var running = false
     fileprivate var again = false
     // The Recovery Key in view on its page, after Face ID or Touch ID, or at once when it was just made. Any other page takes it away.
+    // It covers itself after a while (keyLife), when the screen is recorded or mirrored, and at a lock. See hold.
     fileprivate(set) var key: String?
-    func clear() { (page,question,devices,copies,erase,erased,problem,working,key) = (nil,nil,[],[],nil,nil,nil,false,nil); status = CloudStatus() }
+    fileprivate(set) var waiting = false            // Show Recovery Key waits for Face ID or Touch ID
+    fileprivate(set) var loading = false            // Devices or Daily Backups is open and still reading iCloud
+    @ObservationIgnored fileprivate var shows = 0
+    @ObservationIgnored fileprivate var loads = 0
+    // How long a key stays in view: two minutes once it is saved, five while it is not saved yet. Tests set less.
+    @ObservationIgnored var keyLife: (saved: Duration,unsaved: Duration) = (.seconds(120),.seconds(300))
+    static func keyNote(saved: Bool) -> String { "It covers itself when you touch it, and after \(saved ? "two" : "five") minutes." }
+    func clear() { (page,question,devices,copies,erase,erased,problem,working,key,waiting,loading) = (nil,nil,[],[],nil,nil,nil,false,nil,false,false); status = CloudStatus() }
+    // The page in front closes with what it showed, and its question; what is known of iCloud stays. Only when no step runs.
+    func closePage() { (page,question,devices,copies,erase,erased,problem,key,loading) = (nil,nil,[],[],nil,nil,nil,nil,false) }
 }
 
 extension CloudDesk.Question {
@@ -206,10 +216,14 @@ extension AppModel {
         refreshClosed()
     }
     func openCopies() { page(.copies) { self.desk.copies = await $0.copies() } }
+    // The page opens at once and says that it looks while it reads.
     private func page(_ page: CloudDesk.Page,_ load: @escaping (any VaultSession) async -> Void) {
         guard isOpen, let session = session else { return }
         let turn = visit
-        Task { await load(session); if turn == visit { desk.page = page } }
+        desk.loads += 1
+        let mine = desk.loads
+        (desk.loading,desk.page) = (true,page)
+        Task { await load(session); if turn == visit, desk.loads == mine { desk.loading = false } }
     }
     // The Recovery Key opens every item, and it moves the trust to a new face. So it is shown and copied only after
     // Face ID or Touch ID, every time, also while the app is open. A refusal shows and copies nothing.
@@ -218,11 +232,25 @@ extension AppModel {
     // is up, so a key that is shown stays shown through the question of Copy. It goes when the page closes, at a lock, or
     // when it is touched.
     func showRecoveryKey() async {
-        guard desk.page == .password, await confirm(.showKey), desk.page == .password,
-              let key = await session?.backupPassword(), desk.page == .password else { return }
-        desk.key = key
+        guard desk.page == .password, !desk.waiting, desk.key == nil else { return }
+        let turn = visit
+        desk.waiting = true
+        let yes = await confirm(.showKey)
+        if turn == visit { desk.waiting = false }
+        guard yes, desk.page == .password, let key = await session?.backupPassword(), desk.page == .password else { return }
+        hold(key)
     }
     func hideRecoveryKey() { desk.key = nil }
+    // In view until it is touched, another page opens, the app locks, the screen is recorded or mirrored, or its time is up.
+    private func hold(_ key: String) {
+        desk.shows += 1
+        let mine = desk.shows, life = desk.status.passwordSaved ? desk.keyLife.saved : desk.keyLife.unsaved
+        desk.key = key
+        Task { [desk] in
+            try? await Task.sleep(for:life)
+            if desk.shows == mine { desk.key = nil }
+        }
+    }
     func copyRecoveryKey() async {
         guard desk.page == .password, await confirm(.copyKey,nothing:"Nothing was copied."), desk.page == .password,
               let key = await session?.backupPassword() else { return }
@@ -246,7 +274,7 @@ extension AppModel {
             return
         }
         guard turn == visit, desk.page == .password else { return }
-        desk.key = key
+        hold(key)
     }
     #if TESTING
     // Without a question, for tests only. A screen asks through showRecoveryKey.
@@ -259,7 +287,13 @@ extension AppModel {
         await work {
             guard let session = self.session else { return }
             switch question {
-            case .off: try await session.disconnect(); self.desk.status = await session.cloud()
+            case .off:
+                // Face ID or Touch ID first: whoever finds the app open must not stop the other devices
+                // getting its changes. A no or a cancel leaves iCloud on.
+                let turn = self.visit
+                try await self.services.vault.confirm(Ask.turnOffCloud.text)
+                guard turn == self.visit, self.isOpen else { throw LockProblem.canceled }
+                try await session.disconnect(); self.desk.status = await session.cloud()
             case .remove(let device):
                 try await session.remove(device:device.id); self.desk.devices = await session.devices(); self.syncNow()
                 if self.desk.page == .erase { self.desk.erase = nil; self.desk.erase = await session.eraseCheck() }
@@ -311,12 +345,13 @@ extension AppModel {
         desk.erase = nil
         Task { let check = await session.eraseCheck(); if turn == visit, desk.page == .erase { desk.erase = check } }
     }
-    // Face ID or Touch ID first. Then the session checks once more, turns iCloud off here and erases. The items here stay
-    // whatever happens. `rest`: iCloud is off already, and an earlier erase did not finish.
+    // Face ID or Touch ID first, at the delete itself (opening the page asks nothing). Then the session checks once more,
+    // turns iCloud off here and erases. The items here stay whatever happens. `rest`: iCloud is off already, and an earlier
+    // erase did not finish; that asks in its own words.
     func eraseCloud(rest: Bool = false) async {
         await work {
             let turn = self.visit
-            try await self.services.vault.confirm(Ask.eraseCloud.text)
+            try await self.services.vault.confirm((rest ? Ask.deleteRest : Ask.eraseCloud).text)
             guard turn == self.visit, self.isOpen, let session = self.session else { throw LockProblem.canceled }
             let erased: Erased
             do { erased = rest ? try await session.eraseRest() : try await session.eraseCloud() } catch {

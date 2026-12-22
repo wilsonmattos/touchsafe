@@ -47,6 +47,7 @@ struct RootView: View {
                 }
             }
         }
+        .overlay { if model.opensFile { OpeningFileView() } }       // between the unlock and the page of a file that opened the app
         .tint(Theme.accent)
         .messages(when:inFront)
         .sharing(when:inFront)
@@ -55,8 +56,9 @@ struct RootView: View {
         // Every screen covers the whole screen, on the iPhone and the iPad: nothing of the one behind shows at the top.
         .fullScreenCover(item:$model.form) { FormView(form:$0).tint(Theme.accent) }
         .fullScreenCover(isPresented:$model.settings) { SettingsView().tint(Theme.accent) }
-        .fullScreenCover(isPresented:entryShown) { EntryPage().messages(when:true).tint(Theme.accent) }
         .fullScreenCover(item:$model.viewing) { ViewerView(viewing:$0) }
+        // Share on an item, a card that came, and a share that came: they wait for a form, Settings, a picture or a file in front.
+        .fullScreenCover(isPresented:peopleShown) { PeoplePages().messages(when:true).tint(Theme.accent) }
         .background { FileAnchor(file:model.opened) }
         .task {
             while !Task.isCancelled {
@@ -71,10 +73,10 @@ struct RootView: View {
         .overlay(alignment:.top) { if Demo.counts { AliveCount() } }
         #endif
     }
-    private var inFront: Bool { model.desk.page == nil && model.form == nil && model.viewing == nil && model.opened == nil && !model.settings && !model.showsCover && !entryShown.wrappedValue }
-    // Share Entry waits for a form, Settings, a picture or a file in front to close. Taken away, it ends as Cancel or Done do.
-    private var entryShown: Binding<Bool> {
-        Binding(get:{ model.entry.page != nil && model.form == nil && !model.settings && model.viewing == nil && model.opened == nil },set:{ if !$0 { model.closeEntry() } })
+    private var inFront: Bool { model.desk.page == nil && model.form == nil && model.viewing == nil && model.opened == nil && !model.settings && !model.showsCover && !peopleShown.wrappedValue }
+    // Taken away, it ends as Cancel or Not Now do.
+    private var peopleShown: Binding<Bool> {
+        Binding(get:{ model.people.page != nil && model.people.page != .people && model.form == nil && !model.settings && model.viewing == nil && model.opened == nil },set:{ if !$0 { model.endPeople() } })
     }
     // The list, and beside it the open item. Both read the same path as the narrow
     // window, so resizing never loses the open item.
@@ -155,7 +157,6 @@ struct RootView: View {
         case .devices: model.openDevices()
         case .copies: model.openCopies()
         case .pin: break                                // the door, see DoorView
-        case .entry, .entryCode, .entryScan, .entryPreview: await model.showEntry(Demo.screen)
         case .pinSetup: model.offerPin()
         case .pinOn: model.settings = true; model.openPin()
         case .express: model.path = [Demo.express.id]
@@ -183,6 +184,7 @@ struct RootView: View {
             try? await Task.sleep(for:.seconds(1))
             if Demo.screen == .file { model.view(one.files[0].id,of:one.id) } else { await model.share(one.files[0].id,of:one.id) }
         case .fileChoices: if let one = Demo.mixed.first(where:{ !$0.files.isEmpty }) { model.path = [one.id]; model.edit(one.id) }
+        case .people, .peopleAdd, .myCode, .sendCard, .person, .cardWords, .replyWords, .cardSent, .shareItem, .shareSent, .received, .stranger, .expired, .openingFile: await model.showPeople(Demo.screen)
         case .add, .filled, .cut:
             model.add(Demo.kind ?? .card)
             guard let form = model.form, Demo.screen != .add else { return }

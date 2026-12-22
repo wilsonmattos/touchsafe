@@ -158,12 +158,21 @@ source_rules() {
     # key, so the weaker flags are allowed there and only there: in a debug build for the simulator.
     [ "$(grep -rl 'SecAccessControlCreateWithFlags' "$work/tree/Core" "$work/tree/App" || true)" = "$vault" ] ||
         fail "the key's access rule is made in more than one place, or not in Core/DeviceVault.swift. Look at it by hand before a build goes out."
-    # Two keys, both made in Core/DeviceVault.swift: the device key (access()) and the key of the Access PIN (pinAccess()).
-    [ "$(grep -rh 'accessControl:' "$work/tree/Core" "$work/tree/App" | grep -c . || true)" = 2 ] &&
-        [ "$(grep -c 'accessControl:' "$vault" || true)" = 2 ] &&
+    # Four keys, all made in Core/DeviceVault.swift: the device key (access()), the key of the Access PIN (pinAccess()), and the
+    # two keys of sharing with a person (shareAccess(), see Core/ShareKeys.swift).
+    [ "$(grep -rh 'accessControl:' "$work/tree/Core" "$work/tree/App" | grep -c . || true)" = 4 ] &&
+        [ "$(grep -c 'accessControl:' "$vault" || true)" = 4 ] &&
         [ "$(grep -cF 'SecureEnclave.P256.KeyAgreement.PrivateKey(compactRepresentable:false,accessControl:access(),authenticationContext:ctx)' "$vault" || true)" = 1 ] &&
-        [ "$(grep -cF 'SecureEnclave.P256.KeyAgreement.PrivateKey(compactRepresentable:false,accessControl:pinAccess(),authenticationContext:ctx)' "$vault" || true)" = 1 ] ||
-        fail "there must be exactly two Secure Enclave keys, both in Core/DeviceVault.swift: one made with access() and one made with pinAccess(). Another key, another place or another argument is not allowed."
+        [ "$(grep -cF 'SecureEnclave.P256.KeyAgreement.PrivateKey(compactRepresentable:false,accessControl:pinAccess(),authenticationContext:ctx)' "$vault" || true)" = 1 ] &&
+        [ "$(grep -cF 'SecureEnclave.P256.KeyAgreement.PrivateKey(compactRepresentable:false,accessControl:shareAccess())' "$vault" || true)" = 1 ] &&
+        [ "$(grep -cF 'SecureEnclave.P256.Signing.PrivateKey(compactRepresentable:false,accessControl:shareAccess())' "$vault" || true)" = 1 ] ||
+        fail "there must be exactly four Secure Enclave keys, all in Core/DeviceVault.swift: one made with access(), one with pinAccess(), and the two of sharing with shareAccess(). Another key, another place or another argument is not allowed."
+    # The rule of the sharing keys: this device only, while it is unlocked, nobody asked, no condition at all.
+    awk '/static func shareAccess\(\)/ { on = 1 } on { print } on && /return rule/ { exit }' "$vault" | sed 's|//.*||; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep . > "$work/shareaccess"
+    [ "$(grep -c '^#' "$work/shareaccess" || true)" = 0 ] &&
+        [ "$(grep -c 'SecAccessControlCreateWithFlags' "$work/shareaccess" || true)" = 1 ] &&
+        grep -qF 'guard let rule = SecAccessControlCreateWithFlags(nil,kSecAttrAccessibleWhenUnlockedThisDeviceOnly,[.privateKeyUsage],&error) else {' "$work/shareaccess" ||
+        fail "the rule of the sharing keys must be exactly [.privateKeyUsage] with kSecAttrAccessibleWhenUnlockedThisDeviceOnly and no condition (#if) in it."
     # The rule of the Access PIN key: only the PIN, only while this device has a passcode, no condition at all.
     awk '/static func pinAccess\(\)/ { on = 1 } on { print } /return rule/ { exit }' "$vault" |
         sed 's|//.*||; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep . > "$work/pinaccess"

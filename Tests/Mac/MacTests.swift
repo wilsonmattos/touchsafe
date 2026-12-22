@@ -22,6 +22,17 @@ private final class Drag: NSObject, NSDraggingInfo {
     deinit { draggingPasteboard.releaseGlobally() }
 }
 
+// The vault window with a made-up screen, and what macOS would say of it. It never comes to the front.
+private final class QuietWindow: SafeWindow {
+    var screenNow: NSRect? = NSRect(x:0,y:80,width:1512,height:869), up = false, inDock = false, full = false, fronts = 0, fromDock = 0
+    override var screenInUse: NSRect? { screenNow }
+    override var isVisible: Bool { up }
+    override var isMiniaturized: Bool { inDock }
+    override var styleMask: NSWindow.StyleMask { get { full ? super.styleMask.union(.fullScreen) : super.styleMask } set { super.styleMask = newValue } }
+    override func makeKeyAndOrderFront(_ sender: Any?) { fronts += 1; up = true }
+    override func deminiaturize(_ sender: Any?) { fromDock += 1; inDock = false }
+}
+
 enum MacTests { @MainActor static func run() async {
     let return_: UInt16 = 36, down: UInt16 = 125, escape: UInt16 = 53
 
@@ -331,6 +342,365 @@ enum MacTests { @MainActor static func run() async {
         let with = height()
         try expect(with > without+3*Metrics.button,"the rows of the updater are not in Settings: \(without) and \(with)")
     }
+    await test("T-635 on the Mac, a share opened from Finder shows the reading screen and then its page, never the list, also while another app is in front") {
+        let o = await Offscreen(.full); defer { o.close() }
+        // While a file is read, nothing typed reaches the search behind the plain screen.
+        o.model.people.reading = 1; o.model.settleOpening()
+        await o.settle()
+        try expect(o.model.opensFile && o.desk.front == .opening,"no reading screen while a file is read: \(o.desk.front)")
+        o.key("h")
+        await o.settle()
+        try expect(o.desk.query.isEmpty,"a key reached the search behind the reading screen: \(o.desk.query)")
+        o.model.people.reading = 0; o.model.settleOpening()
+        try expect(!o.model.opensFile && o.desk.front == .nothing,"the reading screen stayed with nothing to read")
+        // A share opened from Finder, as TouchSafeMac.application(_:open:) hands it over.
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("TouchSafe Share.touchsafe-share")
+        try DemoSharing.file("share")!.write(to:url)
+        o.model.receive(url)
+        for _ in 0..<5000 where o.model.people.page != .received {
+            if o.model.people.page == nil && !o.model.opensFile { throw Failed(message:"the list showed between the file and its page") }
+            try await Task.sleep(for:.milliseconds(1))
+        }
+        try expect(o.model.people.page == .received && o.desk.front == .people && !o.model.opensFile,"no share page: \(o.desk.front) \(o.model.notice?.title ?? "")")
+        try expect(FileManager.default.fileExists(atPath:url.path),"the file in Finder was erased")
+        o.model.closeReceived()
+        // Another app in front: the page is made under the cover, and is what is there when TouchSafe comes back.
+        o.watch.otherAppInFront()
+        o.model.receive(url)
+        await o.until("the page under the cover") { o.model.people.page == .received }
+        try expect(o.model.showsCover && o.desk.front == .cover && o.model.people.page == .received,"the page was not made under the cover")
+        o.watch.back()
+        try expect(!o.model.showsCover && o.desk.front == .people && !o.model.opensFile,"not the share page when the app came back: \(o.desk.front)")
+    }
+    // Settings and what it held, when the Mac is left.
+    await test("T-641 on the Mac, sleep closes Settings with its File Password; another app in front a second closes the page of Settings, not while a step runs, and the list stays; three minutes without use close Settings, a step at work is use") {
+        let o = await Offscreen(); defer { o.close() }
+        let exportWords = "a made-up password 1"
+        @MainActor func typed() { o.model.settings = true; o.model.openExport(); (o.model.backup.password,o.model.backup.again) = (exportWords,exportWords) }
+        typed()
+        o.workspace.post(name:NSWorkspace.willSleepNotification,object:nil)
+        try expect(!o.model.isOpen && !o.model.settings && o.model.backup.page == nil && o.model.backup.password.isEmpty,"Settings or its File Password stayed through sleep")
+        o.watch.back(); await o.model.unlock(); await o.until("open") { o.model.isOpen }
+        // Another app in front: after the check the page closes with what was typed, and Settings stays.
+        o.watch.awayWait = 0.1
+        typed(); o.watch.inFront = { false }
+        o.watch.otherAppInFront()
+        try expect(o.model.backup.page == .export && o.model.backup.password == exportWords,"closed before the check")
+        try await Task.sleep(for:.milliseconds(400))
+        try expect(o.model.settings && o.model.backup.page == nil && o.model.backup.password.isEmpty && o.model.isOpen,"after the check: page \(String(describing:o.model.backup.page)), Settings \(o.model.settings)")
+        o.watch.inFront = { true }; o.watch.back()
+        // A file panel is open: the page stays until the step is over and the next check comes.
+        typed(); o.model.backup.picking = true; o.watch.inFront = { false }
+        o.watch.otherAppInFront()
+        try await Task.sleep(for:.milliseconds(400))
+        try expect(o.model.backup.page == .export && o.model.backup.password == exportWords,"a click-away closed the page under a file panel")
+        o.model.backup.picking = false
+        try await Task.sleep(for:.milliseconds(400))
+        try expect(o.model.backup.page == nil && o.model.backup.password.isEmpty && o.model.settings,"the page stayed after the step")
+        // Back in front before the check: nothing closes.
+        typed(); o.watch.otherAppInFront(); o.watch.inFront = { true }; o.watch.back()
+        try await Task.sleep(for:.milliseconds(400))
+        try expect(o.model.backup.page == .export && o.model.backup.password == exportWords,"closed although TouchSafe came back")
+        // Three minutes without use, with a file panel open part of the time.
+        let start = o.clock.now
+        o.watch.used(); o.model.backup.picking = true
+        o.clock.now = start+170; o.watch.tick(); o.clock.now = start+340; o.watch.tick()
+        try expect(o.model.isOpen && o.model.settings,"locked while a step was at work")
+        o.model.backup.picking = false
+        o.clock.now = start+519; o.watch.tick(); try expect(o.model.isOpen,"too early")
+        o.clock.now = start+521; o.watch.tick()
+        try expect(!o.model.isOpen && !o.model.settings && o.model.backup.password.isEmpty,"three minutes without use left Settings open")
+    }
+    // Save as File…, with a stand-in for the save panel, and the sends, with a stand-in for AirDrop, Messages and Mail.
+    await test("T-646 Save as File… writes the sealed file, byte for byte, where the person chose, keeps its ending, and leaves an existing file whole when it fails; the saved copy stays") {
+        let o = await Offscreen(.full); defer { o.close() }
+        let place = try scratchFolder(), sealed = Data((0..<4000).map { UInt8(truncatingIfNeeded:$0 &* 31) })
+        @MainActor func save(_ file: URL) -> () -> [SendEnd] {
+            final class Ends { var all: [SendEnd] = [] }
+            let ends = Ends()
+            FileSave.start(file,note:"note",over:o.window) { ends.all.append($0) }
+            return { ends.all }
+        }
+        for name in [ShareRules.shareFileName,ShareRules.cardFileName("Alex Morgan")] {
+            let file = try o.model.keep(sealed,named:name), copy = place.appendingPathComponent(name), ends = save(file)
+            try expect(StandInWays.file == file && file.lastPathComponent == name && StandInWays.note == "note" && StandInWays.page === o.window && ends().isEmpty,"the panel of \(name)")
+            StandInWays.answer?(copy)
+            try expect(ends() == [.saved] && (try Data(contentsOf:copy)) == sealed,"not the same bytes, or not once: \(ends())")
+            StandInWays.answer?(place.appendingPathComponent("twice."+file.pathExtension))
+            try expect(ends() == [.saved] && !there(place.appendingPathComponent("twice."+file.pathExtension)),"a second answer did something")
+            o.model.erase(file)
+            try expect(!there(file) && there(copy),"the copy here stays, or the saved one went")
+            // Saved again over it: the panel asked first, so it is replaced.
+            try Data("older".utf8).write(to:copy)
+            let next = try o.model.keep(sealed,named:name), again = save(next)
+            StandInWays.answer?(copy)
+            try expect(again() == [.saved] && (try Data(contentsOf:copy)) == sealed,"an existing file was not replaced")
+            o.model.erase(next)
+        }
+        let file = try o.model.keep(sealed,named:ShareRules.shareFileName), canceled = save(file)
+        StandInWays.answer?(nil)
+        try expect(canceled() == [.closed] && there(file),"Cancel: \(canceled())")
+        // A save that fails says so, and leaves a file already there as it was.
+        let nowhere = save(file)
+        StandInWays.answer?(place.appendingPathComponent("no such folder/"+ShareRules.shareFileName))
+        guard case .failed(let why)? = nowhere().first else { throw Failed(message:"a save into a missing folder: \(nowhere())") }
+        try expect(why.hasPrefix("The file was not saved.") && nowhere().count == 1,"the words are \(why)")
+        let other = place.appendingPathComponent("Notes.txt"), wrong = save(file)
+        try Data("mine".utf8).write(to:other)
+        StandInWays.answer?(other)
+        try expect(wrong() == [.failed("The file was not saved. Its name must end in .touchsafe-share.")] && (try Data(contentsOf:other)) == Data("mine".utf8),"saved without its ending: \(wrong())")
+        let closed = place.appendingPathComponent("Closed",isDirectory:true), old = closed.appendingPathComponent(ShareRules.shareFileName), locked = save(file)
+        try FileManager.default.createDirectory(at:closed,withIntermediateDirectories:true); try Data("mine".utf8).write(to:old)
+        try FileManager.default.setAttributes([.posixPermissions:0o500],ofItemAtPath:closed.path)
+        StandInWays.answer?(old)
+        try FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:closed.path)
+        guard case .failed? = locked().first else { throw Failed(message:"a save into a folder that takes nothing: \(locked())") }
+        try expect((try Data(contentsOf:old)) == Data("mine".utf8),"a failed save changed the file that was there")
+        // One panel for each file, and none for a file that is gone.
+        let first = save(file), asked = StandInWays.asked, second = save(file)
+        try expect(second() == [.closed] && first().isEmpty && StandInWays.asked == asked,"two panels for one file")
+        o.model.erase(file)
+        try expect(first() == [.closed],"the panel of an erased file stayed")
+        let gone = save(file)
+        try expect(gone() == [.closed] && StandInWays.asked == asked,"a panel for an erased file")
+    }
+    await test("T-647 a lock, sleep, the 5 minutes, the page closing and the file being erased close the save panel, and a late answer writes nothing; while it is open the vault and Settings are not idle and a click-away closes no page") {
+        let place = try scratchFolder()
+        @MainActor func share(_ o: Offscreen) async throws -> URL {
+            o.model.startShare(Demo.full[0].id)
+            await o.until("People") { !o.model.people.book.list.isEmpty }
+            await o.model.share(with:o.model.people.book.list[0])
+            guard let file = o.model.people.outgoing else { throw Failed(message:"no share: \(o.model.people.problem ?? "")") }
+            return file
+        }
+        @MainActor func card(_ o: Offscreen) async throws -> URL {
+            if o.model.people.page != .people { await o.model.showPeople(.sendCard) } else { o.model.go(.sendCard) }
+            await o.until("the card") { o.model.people.cardFile != nil && !o.model.people.working }
+            guard let file = o.model.people.cardFile else { throw Failed(message:"no card: \(o.model.people.problem ?? "")") }
+            return file
+        }
+        // `ending`: one way the sending ends while the panel is open.
+        @MainActor func ends(_ what: String,_ o: Offscreen,_ file: URL,_ ending: () async throws -> Void) async throws {
+            let (asked,closed) = (StandInWays.asked,StandInWays.closed), copy = place.appendingPathComponent(UUID().uuidString+"."+file.pathExtension)
+            try await o.press("Save as File…")
+            try expect(StandInWays.asked == asked+1 && StandInWays.file == file && StandInWays.page === o.window && o.model.people.picking && o.model.stepRuns,"\(what): no panel over the vault window")
+            let answer = StandInWays.answer
+            try await ending()
+            try expect(StandInWays.closed == closed+1 && !o.model.people.picking && !there(file),"\(what): the panel stayed (\(StandInWays.closed-closed)), or the file")
+            answer?(copy)
+            try expect(!there(copy) && !o.model.people.cardSaved && o.model.banner?.text.contains("Saved a file") != true,"\(what): a late answer saved something")
+        }
+        for name in Watch.workspace+Watch.distributed {
+            let o = await Offscreen(.full); defer { o.close() }
+            let file = try await name == NSWorkspace.willSleepNotification ? card(o) : share(o)
+            try await ends(name.rawValue,o,file) { (Watch.workspace.contains(name) ? o.workspace : o.everybody).post(name:name,object:nil) }
+            try expect(!o.model.isOpen,"\(name.rawValue): not locked")
+        }
+        let o = await Offscreen(.full); defer { o.close() }
+        var file = try await share(o)
+        try await ends("Cancel on the page",o,file) { o.model.closeShare() }
+        file = try await share(o)
+        try await ends("the file is erased",o,file) { o.model.erase(file) }
+        o.model.closeShare()
+        o.model.people.life = .seconds(2)
+        file = try await share(o)
+        try await ends("the 5 minutes of a share",o,file) { await o.until("the end of its time") { o.model.people.page == nil } }
+        file = try await card(o)
+        try await ends("the 5 minutes of a card",o,file) { await o.until("the end of its time") { o.model.people.cardFile == nil } }
+        try expect(o.model.people.step == .sendCard,"the page went with the card file")
+        o.model.people.life = AppModel.shareLife
+        file = try await card(o)
+        try await ends("the step of People closes",o,file) { o.model.go(.list) }
+        file = try await card(o)
+        try await ends("Settings closes",o,file) { o.model.settings = false }
+
+        // Another app in front, longer than the click-away takes: the panel and the page stay, and the save still works.
+        file = try await card(o)
+        let closed = StandInWays.closed
+        try await o.press("Save as File…")
+        o.watch.awayWait = 0.1; o.watch.inFront = { false }
+        o.watch.otherAppInFront()
+        try await Task.sleep(for:.milliseconds(400))
+        try expect(o.model.people.page == .people && o.model.people.cardFile == file && StandInWays.closed == closed,"a click-away closed the page or the panel")
+        // Nobody touches anything for longer than the three minutes.
+        let start = o.clock.now
+        for later in stride(from:100.0,through:700,by:100) { o.clock.now = start+later; o.watch.tick() }
+        try expect(o.model.isOpen && o.model.settings && o.model.people.cardFile == file,"locked while the panel was open")
+        let copy = place.appendingPathComponent("kept."+file.pathExtension), sealed = try Data(contentsOf:file)
+        StandInWays.answer?(copy)
+        try expect((try Data(contentsOf:copy)) == sealed && o.model.people.cardSaved && !there(file) && !o.model.stepRuns,"not saved after another app was in front")
+        // The step is over: the click-away closes the page, and the minutes count again.
+        try await Task.sleep(for:.milliseconds(400))
+        try expect(o.model.people.page == nil && o.model.settings && there(copy),"the page stayed after the save")
+        o.clock.now = start+700+181; o.watch.tick()
+        try expect(!o.model.isOpen && there(copy),"never idle again, or the saved copy went")
+    }
+    await test("T-648 Save as File… is in all three places, after AirDrop, Messages and Mail, and each says what is true: a saved share is not shared, a card sent back is on its way only once it was sent, and a save that failed says why") {
+        let place = try scratchFolder(), ways = ["AirDrop","Messages","Mail","Save as File…"]
+        @MainActor func saves(_ o: Offscreen,_ file: URL,_ note: String) async throws {
+            let names = o.spoken().filter { $0.role == "AXButton" }.map(\.label)
+            try expect(names.filter(ways.contains) == ways,"the ways are \(names)")
+            // First a save that fails, then a Cancel, then one that works.
+            try await o.press("Save as File…")
+            try expect(StandInWays.note == note,"the panel says \(StandInWays.note)")
+            StandInWays.answer?(place.appendingPathComponent("nowhere/"+file.lastPathComponent)); await o.settle()
+            try expect(o.model.people.problem?.hasPrefix("The file was not saved.") == true && o.says("The file was not saved.") && there(file),"a failed save says \(o.model.people.problem ?? "nothing")")
+            try await o.press("Save as File…")
+            try expect(o.model.people.problem == nil,"the old problem stayed")
+            StandInWays.answer?(nil)
+            try expect(there(file) && o.model.people.problem == nil,"Cancel ended the sending")
+            let sealed = try Data(contentsOf:file), copy = place.appendingPathComponent(UUID().uuidString+"."+file.pathExtension)
+            try await o.press("Save as File…"); StandInWays.answer?(copy); await o.settle()
+            try expect((try Data(contentsOf:copy)) == sealed && !there(file),"not saved, or the copy here stayed")
+        }
+        let o = await Offscreen(.full); defer { o.close() }
+        await o.model.showPeople(.sendCard)
+        await o.until("the card") { o.model.people.cardFile != nil }; await o.settle()
+        try await saves(o,o.model.people.cardFile!,PeopleWords.saveCardNote)
+        try expect(o.says(PeopleWords.cardSaved) && o.model.people.step == .sendCard,"Send My Card does not say that it is saved")
+        try await o.press("Send Again")
+        await o.until("a new card") { o.model.people.cardFile != nil }
+        try expect(!o.model.people.cardSaved,"a new card says that it is saved")
+        o.model.settings = false
+
+        await o.model.showPeople(.cardSent)
+        await o.until("the reply") { o.model.people.cardFile != nil }; await o.settle()
+        try expect(!o.says("on its way") && o.says(PeopleWords.savedBackNote("Riley Chen")),"on its way before a way was chosen")
+        try await o.press("Messages"); StandInWays.sent.last?.canceled(); await o.settle()
+        try expect(!o.says("on its way") && o.says(PeopleWords.savedBackNote("Riley Chen")),"on its way after a canceled send")
+        try await saves(o,o.model.people.cardFile!,PeopleWords.saveCardNote)
+        try expect(!o.says("on its way") && o.says(PeopleWords.savedBackNote("Riley Chen")) && o.says(PeopleWords.cardSaved),"a saved card sent back: \(o.spoken().map(\.label).filter { $0.count > 30 })")
+        // The same reply once more, by AirDrop: now it is on its way.
+        try await o.press("Send Again"); try await o.press("AirDrop")
+        StandInWays.sent.last?.shared(); await o.settle()
+        try expect(o.says(PeopleWords.sentBackNote("Riley Chen")) && !o.says(PeopleWords.cardSaved),"a card that was sent says it is saved")
+        o.model.closeCard()
+
+        await o.model.showPeople(.shareSent)
+        await o.until("the share") { o.model.people.outgoing != nil }; await o.settle()
+        try expect(o.says("The copy here is erased in ") && o.says("24 hours"),"the page does not say which copy goes")
+        try await saves(o,o.model.people.outgoing!,PeopleWords.saveShareNote("Jamie Rivera"))
+        try expect(o.model.people.page == nil && o.model.banner?.text == "Saved a file for Jamie Rivera","a saved share says \(o.model.banner?.text ?? "nothing")")
+    }
+    await test("T-649 AirDrop, Messages and Mail each reach the send once, with the one file or picture and the vault window: Send My Card, Send Your Card Back, Share via TouchSafe, Share on a picture and on a file") {
+        let ways: [(String,NSSharingService.Name)] = [("AirDrop",.sendViaAirDrop),("Messages",.composeMessage),("Mail",.composeEmail)]
+        let o = await Offscreen(.full); defer { o.close() }
+        @MainActor func reached(_ what: String,_ button: String,_ way: NSSharingService.Name,_ right: ([Any]) -> Bool) async throws -> StandInWays.Sent {
+            await o.settle()
+            let before = StandInWays.sent.count
+            try await o.press(button)
+            guard StandInWays.sent.count == before+1, let sent = StandInWays.sent.last else { throw Failed(message:"\(what), \(button): sent \(StandInWays.sent.count-before) times") }
+            try expect(sent.way == way && sent.items.count == 1 && right(sent.items) && sent.window === o.window,"\(what), \(button): \(sent.way.rawValue) \(sent.items) \(String(describing:sent.window))")
+            return sent
+        }
+        for (button,way) in ways {
+            // A card: canceled, it stays for another way; sent, it is erased.
+            await o.model.showPeople(.sendCard)
+            await o.until("the card") { o.model.people.cardFile != nil }
+            var file = o.model.people.cardFile!
+            try expect(file.pathExtension == ShareRules.cardExtension,"not a card: \(file)")
+            try await reached("Send My Card",button,way) { $0.first as? URL == file }.canceled()
+            try expect(there(file) && o.model.people.cardFile == file,"\(button): a canceled send ended it")
+            try await reached("Send My Card",button,way) { $0.first as? URL == file }.shared()
+            try expect(!there(file) && o.model.people.cardFile == nil,"\(button): the card stayed after it was sent")
+            o.model.settings = false
+
+            await o.model.showPeople(.cardSent)
+            await o.until("the reply") { o.model.people.cardFile != nil }
+            file = o.model.people.cardFile!
+            try await reached("Send Your Card Back",button,way) { $0.first as? URL == file }.shared()
+            try expect(!there(file) && o.model.people.page == .card,"\(button): the reply stayed after it was sent")
+            o.model.closeCard()
+
+            await o.model.showPeople(.shareSent)
+            await o.until("the share") { o.model.people.outgoing != nil }
+            file = o.model.people.outgoing!
+            try expect(file.lastPathComponent == ShareRules.shareFileName,"not a share: \(file)")
+            try await reached("Share via TouchSafe",button,way) { $0.first as? URL == file }.shared()
+            try expect(!there(file) && o.model.people.page == nil && o.model.banner?.text == "Shared with Jamie Rivera","\(button): after the send it says \(o.model.banner?.text ?? "nothing")")
+
+            let item = o.model.items.first { $0.kind == .card && !$0.pictures.isEmpty }!
+            guard let packet = Packet(try await o.model.photo(item.pictures[0].id),name:"Card front") else { throw Failed(message:"no picture") }
+            o.model.sharing = .sheet(packet)
+            try await reached("a picture",button,way) { ($0.first as? NSItemProvider)?.hasItemConformingToTypeIdentifier(UTType.jpeg.identifier) == true }.shared()
+            try expect(o.model.sharing == nil,"\(button): the question stayed")
+
+            guard let copy = try? FileCopies.write(Data("made up".utf8),of:PhotoInfo(id:UUID(),side:.other,width:0,height:0,file:FileInfo(name:"Lease.pdf",type:"com.adobe.pdf",size:7)),in:item.id,scratch:o.model.phone.scratch()) else { throw Failed(message:"no file") }
+            o.model.sharing = .file(copy)
+            let sent = try await reached("a file",button,way) { $0.first as? URL == copy.url }
+            try expect(there(copy.url),"\(button): the file went before it was sent")
+            sent.shared()
+            try expect(!there(copy.url) && o.model.sharing == nil,"\(button): the decrypted copy stayed")
+        }
+        // Nothing else in the Mac app asks the system to send.
+        for name in try FileManager.default.contentsOfDirectory(atPath:"Mac") where name.hasSuffix(".swift") && name != "HandOff.swift" {
+            let code = try String(contentsOfFile:"Mac/"+name,encoding:.utf8)
+            try expect(!code.contains("perform(withItems:") && !code.contains("canPerform("),"\(name) sends without HandOff")
+        }
+    }
+    await test("T-651 the window opens centered right under the menu bar of the screen in use, whole, every time and wherever it was; an open one does not jump, and only its size is kept") {
+        // The place alone, for a normal screen, a second one to the left and below, one smaller than the window, and odd widths.
+        let laptop = NSRect(x:0,y:80,width:1512,height:869), second = NSRect(x:-1920,y:-300,width:1920,height:1055), small = NSRect(x:0,y:0,width:1000,height:640)
+        let usual = NSSize(width:1120,height:760)
+        try expect(Placement.frame(usual,in:laptop) == NSRect(x:196,y:189,width:1120,height:760),"on a normal screen: \(Placement.frame(usual,in:laptop))")
+        try expect(Placement.frame(usual,in:second) == NSRect(x:-1520,y:-5,width:1120,height:760),"on a second screen: \(Placement.frame(usual,in:second))")
+        try expect(Placement.frame(usual,in:small) == small,"on a small screen: \(Placement.frame(usual,in:small))")
+        try expect(Placement.frame(NSSize(width:900,height:900),in:small) == NSRect(x:50,y:0,width:900,height:640),"only as much smaller as it must be")
+        for screen in [laptop,second,small,NSRect(x:7,y:3,width:1367,height:701)] { for size in [usual,SafeWindow.least,NSSize(width:1367,height:700),NSSize(width:3000,height:2000)] {
+            let at = Placement.frame(size,in:screen)
+            try expect(screen.contains(at) && at.maxY == screen.maxY && abs(at.midX-screen.midX) <= 1,"\(size) in \(screen) is at \(at)")
+        } }
+
+        let o = await Offscreen(); defer { o.close(); for name in ["windowSize","NSWindow Frame TouchSafe"] { UserDefaults.standard.removeObject(forKey:name) } }
+        // The place that 1.6.2 left, on a display that is gone: ignored. Its size is kept.
+        UserDefaults.standard.set("2600 -900 1000 700 1512 -1080 1920 1055 ",forKey:"NSWindow Frame TouchSafe")
+        let window = QuietWindow(o.desk); defer { window.contentView = nil }
+        window.open()
+        try expect(window.frame == Placement.frame(NSSize(width:1000,height:700),in:laptop) && window.fronts == 1,"opened at \(window.frame)")
+        // Moved, and called to the front while it is open: it stays.
+        window.setFrameOrigin(NSPoint(x:20,y:100))
+        let moved = window.frame
+        window.open(); window.place()
+        try expect(window.frame == moved && window.fronts == 2,"an open window jumped to \(window.frame)")
+        // Its top edge stays when its height changes.
+        window.setContentSize(NSSize(width:1000,height:600))
+        try expect(window.frame.maxY == moved.maxY && window.frame.height == 600,"the top edge moved: \(window.frame)")
+        // Closed, then opened on the second screen: placed again, with the kept size and not the one it had by chance.
+        window.up = false; window.screenNow = second
+        window.open()
+        try expect(window.frame == Placement.frame(NSSize(width:1000,height:700),in:second),"opened again at \(window.frame)")
+        // The person makes it larger: kept, only smaller where the screen is, and back on a large one.
+        window.setFrame(NSRect(x:-1900,y:-200,width:1300,height:800),display:false)
+        window.stage.viewDidEndLiveResize()
+        try expect(Placement.size == NSSize(width:1300,height:800) && UserDefaults.standard.string(forKey:"NSWindow Frame TouchSafe") == nil,"kept \(String(describing:Placement.size))")
+        window.up = false; window.screenNow = small; window.open()
+        try expect(window.frame == small,"not whole on a small screen: \(window.frame)")
+        window.up = false; window.screenNow = laptop; window.open()
+        try expect(window.frame == Placement.frame(NSSize(width:1300,height:800),in:laptop),"the chosen size was lost: \(window.frame)")
+        // Every page lies inside the window, Settings included.
+        o.model.settings = true
+        try expect((window.childWindows ?? []).isEmpty && window.sheets.isEmpty && window.frame == Placement.frame(NSSize(width:1300,height:800),in:laptop),"Settings changed the window")
+        o.model.settings = false
+        // From the Dock and in full screen macOS places it.
+        window.setFrameOrigin(NSPoint(x:20,y:60)); let before = window.frame
+        (window.up,window.inDock) = (false,true)
+        window.open()
+        try expect(window.frame == before && window.fromDock == 1,"a window from the Dock was moved")
+        (window.up,window.full) = (false,true)
+        window.open(); window.keepSize()
+        try expect(window.frame == before && Placement.size == NSSize(width:1300,height:800),"a full screen window was moved, or its size kept")
+        // Nothing saved, or something that is no size: the usual one.
+        window.full = false
+        for odd in [nil,[0,0],[Double.nan,700],[900]] as [[Double]?] {
+            UserDefaults.standard.set(odd,forKey:"windowSize"); window.up = false; window.open()
+            try expect(window.frame == Placement.frame(usual,in:laptop),"\(String(describing:odd)) gives \(window.frame)")
+        }
+        // The app itself opens it no other way, and lets macOS keep no place.
+        for name in try FileManager.default.contentsOfDirectory(atPath:"Mac") where name.hasSuffix(".swift") {
+            let code = try String(contentsOfFile:"Mac/"+name,encoding:.utf8)
+            try expect(!code.contains("AutosaveName") && !code.contains(".center()") && (name == "Stage.swift" || !code.contains("makeKeyAndOrderFront(")),"\(name) opens the window its own way")
+        }
+    }
     await test("T-2 every screen of the Mac app opens") {
         var list: Data?
         for screen in Pictures.all {
@@ -351,6 +721,7 @@ enum MacTests { @MainActor static func run() async {
         TextSize.now.set(1)
     }
 } }
+private func there(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:url.path) }
 // How many different colors a drawing has.
 @MainActor private func shades(_ page: NSBitmapImageRep) -> Int {
     var seen: Set<UInt32> = []

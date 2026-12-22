@@ -8,8 +8,8 @@ import UIKit
             RootView()
                 .environment(model)
                 .background(WindowFinder { Cover.shared.attach(to:$0,model) })
+                .onOpenURL { model.receive($0) }           // a card or a share, from AirDrop, Files, Mail or Messages
                 .task { await model.start() }
-                .onOpenURL { model.entryArrived($0) }          // a shared entry, from AirDrop, Mail or Files
         }
     }
     @MainActor private static func make() -> AppModel {

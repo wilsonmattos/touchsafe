@@ -15,7 +15,6 @@ extension VaultBody {
         var next = self
         next.seen.merge(other.seen,uniquingKeysWith:max)
         next.good.formUnion(other.good)
-        next.accepted.formUnion(other.accepted)
         next.away.formUnion(other.away)
         next.names.merge(other.names) { max($0,$1) }
         next.labels.merge(other.labels) { $0.newer($1) }

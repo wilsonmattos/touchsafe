@@ -40,16 +40,17 @@ extension AppModel {
         if desk.page == .pin { desk.page = nil }
         if offered { beginCloud() }         // iCloud is offered after it
     }
-    // The two must be the same. Face ID or Touch ID is asked once more before the PIN is kept.
+    // The two must be the same. Face ID or Touch ID is asked once more before the PIN is kept, for a first PIN and for a
+    // new one, each in its own words (Ask.settingsSteps).
     func setPin(_ first: String,_ again: String) async -> Bool {
         guard isOpen, let session, !pin.busy else { return false }
         if let problem = PinGuard.problem(first) { pin.problem = problem; phone.feel(.warning); return false }
         guard first == again else { pin.problem = "The two PINs are not the same."; phone.feel(.warning); return false }
-        let turn = visit
+        let turn = visit, reason: Ask = pin.state.isOn ? .changeAccessPIN : .setAccessPIN
         (pin.busy,pin.problem) = (true,nil)
         defer { if turn == visit { pin.busy = false } }
         do {
-            try await services.vault.setPin(first,for:session)
+            try await services.vault.setPin(first,for:session,asking:reason)
             guard turn == visit else { return false }
             await refreshPin()
             phone.feel(.done)

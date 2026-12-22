@@ -277,16 +277,17 @@ Added on 2026-12-19. Every item can hold files of any kind besides its pictures,
 - **Opening and sharing need a real file.** Apple's viewer and the share sheet are handed a decrypted copy in a folder of its own (`TouchSafe-Open-…`) in the app's temporary folder, written for the owner alone and, on the iPhone and iPad, with complete file protection. It is erased when the viewer closes or sharing ends, and every copy at every lock, unlock and start. Nothing can be changed in the viewer. The share sheet has no Copy for a file: a whole file would stay on the clipboard for good.
 - **Details inside a file** (its author, the place of a photo in a PDF) stay as they are, and the app does not warn about them.
 - **Scanned pages are a file.** Pages from the camera become one PDF on the device, each page one cleaned picture and nothing else, and join the form as a file chosen from Files would. The scan stops offering pages before the PDF reaches the limit of a file.
-- **One place erases every copy.** `AppModel.eraseCopies` runs at the start, at every unlock and at every lock: the viewer's and the share sheet's copies, a shared entry on its way out, whatever the system left in the temporary folder, and on the iPhone and iPad the Inbox where a shared entry arrives.
+- **One place erases every copy.** `AppModel.eraseCopies` runs at the start, at every unlock and at every lock: the viewer's and the share sheet's copies, a share or a card on its way out, whatever the system left in the temporary folder, and on the iPhone and iPad the Inbox where a share or a card arrives.
 
-## Share Entry
+## Sharing with a person
 
-Added on 2026-12-19. One item for somebody else's TouchSafe, see "Share Entry" in the README and `Core/EntryFile.swift`. It leaves the photo rules above untouched:
+Added on 2026-12-21, in place of Share Entry. One item for a person in People, see "Sharing with a person" in the README, `Core/PeopleShare.swift` and `Core/ShareFile.swift`. It leaves the photo rules above untouched:
 
-- **Sending reads, it never changes.** The item's words as kept, unknown fields included, and the chosen pictures and files are read into memory and sealed into one file with a new random key; each picture and file is sealed again under a key and ID of its own, a file in pieces as in the vault. Nothing in the vault, in iCloud or in a daily backup changes.
-- **What stays behind** unless ticked: every protected field (the PIN, the Social Security number), and the pictures and files of a Social Security card. Anything protected that goes asks Face ID or Touch ID first.
-- **At most 100 MB**, so that both devices can hold an entry in memory. Files known to be larger together are refused before any is read.
-- **Receiving adds, it never replaces.** A new item with new IDs. Pictures are cleaned and sealed as any new ones, files kept as they came. The vault keeps the IDs of accepted shares, combined like the photos deleted for good, so the person's other devices refuse the same share.
+- **Sending reads, it never changes.** The item's words as kept, unknown fields included, and the chosen pictures and files are read into memory and sealed into one file: each picture and file is a part of its own, in raw bytes, under one content key that is sealed for every device of the receiver. Nothing in the vault, in iCloud or in a daily backup changes.
+- **What stays behind** unless ticked: the notes, every protected field (the PIN, the Social Security number), and the pictures and files of a Social Security card. Anything protected that goes asks Face ID or Touch ID first.
+- **At most 100 MB**, so that both devices can hold a share in memory. Files known to be larger together are refused before any is read, and a share file is refused by its size before it is read.
+- **24 hours there, 5 minutes here.** A share says when it was made and until when it opens: 24 hours, and the receiving app refuses a file with a longer limit or none. Up to version 1.6.2 the limit was 5 minutes; those files keep it, and those versions refuse a longer one. The sender's own copy, and that of a card file, is erased when it was sent, when its page closes, after 5 minutes and at the lock. On the Mac, **Save as File…** writes the same sealed bytes where the person chooses; that copy is theirs, and the app never touches it again.
+- **Receiving adds, it never replaces.** A new item with new IDs. Pictures are cleaned and sealed as any new ones, files kept as they came. People (`people.v1`, beside the vault) keep the IDs of shares that were added, and iCloud carries them, so the owner's other devices refuse the same share.
 
 ## With iCloud off
 

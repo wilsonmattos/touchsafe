@@ -69,6 +69,31 @@ struct BottomBar<Content: View>: View {
 
 struct Hairline: View { var body: some View { Rectangle().fill(Theme.hairline).frame(height:1).accessibilityHidden(true) } }
 
+// What a page waits for, with the turning sign in front.
+struct WorkingLabel: View {
+    let text: String, alignment: Alignment
+    init(_ text: String,alignment: Alignment = .leading) { self.text = text; self.alignment = alignment }
+    var body: some View {
+        HStack(spacing:12) {
+            ProgressView()
+            Text(text).font(.title3).foregroundStyle(Theme.soft).fixedSize(horizontal:false,vertical:true)
+        }
+        .frame(maxWidth:.infinity,alignment:alignment)
+        .accessibilityElement(children:.combine)
+    }
+}
+
+extension View {
+    // For the keyboard of an iPad: Escape on Done, Cancel, Back and the safe answer of a question, Return on the one button
+    // that goes on. Never behind the cover. The Mac has its own keys, see Mac/Desk.swift.
+    func padKey(_ shortcut: KeyboardShortcut,when wanted: Bool = true) -> some View { modifier(PadKey(shortcut:shortcut,wanted:wanted)) }
+}
+private struct PadKey: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let shortcut: KeyboardShortcut, wanted: Bool
+    func body(content: Content) -> some View { content.keyboardShortcut(Device.isPad && wanted && !model.showsCover ? shortcut : nil) }
+}
+
 // A warning in the normal text color.
 struct ProblemLabel: View {
     let text: String
@@ -91,7 +116,7 @@ extension View {
             if shown.wrappedValue {
                 Panel(title:title,text:text) {
                     BigButton(go,kind:.plain) { shown.wrappedValue = false; action() }
-                    BigButton(stay) { shown.wrappedValue = false }
+                    BigButton(stay) { shown.wrappedValue = false }.padKey(.cancelAction)
                 }
             }
         }

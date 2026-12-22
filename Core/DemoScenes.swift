@@ -12,7 +12,7 @@ struct DemoScene: Equatable, Sendable {
     enum Face: Hashable, Sendable { case front, back, white, red, plain, upright, uprightBack, page, book, sheet(Kind,Int), paper(Int), wide, a4, striped(Back) }
     // A black stripe across the top and a light panel with the signature strip, the code and the number. Both show much
     // more clearly than the edge of the card itself, above all on a dark table. block: a panel that has the shape of a card.
-    enum Back: Hashable, Sendable, CaseIterable { case navy, black, white, block }
+    enum Back: Hashable, Sendable, CaseIterable { case navy, black, white, block, red }
     static let back = (number:"4000 0566 5566 5556",code:"407")     // a number that card companies publish for trying things out
     struct Card: Equatable, Sendable {
         var face = Face.front
@@ -135,7 +135,7 @@ struct DemoScene: Equatable, Sendable {
             color(0.1,0.1,0.1); write("118",250,1040,64)
             color(0.96,0.96,0.96); write("Northwind",80,1400,80,"Georgia-Bold"); write("Questions?",80,520,52); write(item[.phone],80,440,52)
         case .striped(let back):
-            switch back { case .black: color(0.12,0.12,0.13); case .white: color(0.94,0.94,0.93); case .navy, .block: color(0.10,0.16,0.28) }
+            switch back { case .black: color(0.12,0.12,0.13); case .white: color(0.94,0.94,0.93); case .navy, .block: color(0.10,0.16,0.28); case .red: color(0.62,0.10,0.13) }
             ctx.fill(CGRect(origin:.zero,size:size))
             color(0.02,0.02,0.03); ctx.fill(CGRect(x:0,y:690,width:w,height:210))
             let panel = back == .block ? CGRect(x:90,y:110,width:960,height:530) : CGRect(x:50,y:70,width:w-100,height:580), left = panel.minX+40

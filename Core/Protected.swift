@@ -28,6 +28,8 @@ extension AppModel {
     func confirm(_ reason: Ask,nothing: String = "Nothing was shown.") async -> Bool {
         guard isOpen else { return false }
         let turn = visit
+        asking += 1                     // a step at work, see stepRuns
+        defer { asking -= 1 }
         do { try await services.vault.confirm(reason.text) } catch {
             let problem = error as? LockProblem
             if turn == visit, isOpen, problem != .canceled {

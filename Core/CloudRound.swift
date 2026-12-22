@@ -488,7 +488,9 @@ extension VaultVisit {
             + others.map(known).sorted { ($0.name,$0.id.uuidString) < ($1.name,$1.id.uuidString) }
     }
     private func known(_ id: UUID) -> KnownDevice {
-        KnownDevice(id:id,name:body.deviceName(id) ?? "Another device",isThis:false,lastSeen:memory.sight?.news(id).flatMap { $0.last > 0 ? Date(timeIntervalSince1970:TimeInterval($0.last*86_400)) : nil })
+        let news = memory.sight?.news(id)
+        return KnownDevice(id:id,name:body.deviceName(id) ?? "Another device",isThis:false,lastSeen:news.flatMap { $0.last > 0 ? Date(timeIntervalSince1970:TimeInterval($0.last*86_400)) : nil },
+                           off:news?.off == true)
     }
     // The name of this device, also while iCloud is off. Its next file carries it to the others.
     func rename(_ name: String) async throws {

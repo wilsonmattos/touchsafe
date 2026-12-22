@@ -71,26 +71,28 @@ struct BackupView: View {
             withAnimation { pages.scrollTo("problem",anchor:.bottom) }      // large letters would leave it below the edge
         }
         .onChange(of:desk.stage) { spot = nil; if !model.isOpen { (choosing,moving) = (false,false) } }
+        // A file panel that is open is a step at work: no click-away closes the page under it (AppModel.stepRuns).
+        .onChange(of:choosing || moving) { _,open in desk.picking = open }
         // A phone that goes to sleep in the middle would lock the app and end the work.
         .onChange(of:desk.isWorking,initial:true) { _,working in UIApplication.shared.isIdleTimerDisabled = working }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false; desk.picking = false }
         }
     }
     @ViewBuilder private var buttons: some View {
         let desk = model.backup
         switch desk.stage {
         case .asking where page == .export:
-            BigButton("Cancel",kind:.plain) { model.closeBackup() }
+            BigButton("Cancel",kind:.plain) { model.closeBackup() }.padKey(.cancelAction,when:desk.password.isEmpty && desk.again.isEmpty)
             BigButton("Export",symbol:"lock.doc") { make() }
         case .asking:
-            BigButton("Cancel",kind:.plain) { model.closeBackup() }
+            BigButton("Cancel",kind:.plain) { model.closeBackup() }.padKey(.cancelAction,when:desk.password.isEmpty)
             if desk.source == nil { BigButton("Choose File",symbol:"folder") { desk.problem = nil; choosing = true } }
             else { BigButton("Import",symbol:"square.and.arrow.down") { bring() } }
         case .fetching, .working: BigButton("Cancel",kind:.plain) { model.closeBackup() }
         case .ready:
             BigButton("Cancel",kind:.plain) { model.closeBackup() }
             BigButton("Save the File",symbol:"folder") { desk.problem = nil; moving = true }
-        case .stored, .brought: BigButton("Done") { model.closeBackup() }
+        case .stored, .brought: BigButton("Done") { model.closeBackup() }.padKey(.cancelAction)
         }
     }
     private func make() { spot = nil; Task { await model.makeExport() } }

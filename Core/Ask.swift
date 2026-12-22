@@ -7,7 +7,14 @@ import Foundation
 // so there it begins with a capital letter. Nothing else in the app writes a reason.
 enum Ask: String, CaseIterable, Sendable {
     case open, setUp, showPIN, showSSN, copySSN, shareSSNCard, shareSSN, sharePIN, setAccessPIN, turnOffPIN, startOver, changeKey, eraseCloud
-    case showKey, copyKey, export, removeDevice
+    case showKey, copyKey, export, removeDevice, changeAccessPIN, deleteRest, turnOffCloud
+
+    // Settings asks nothing when it opens and nothing for its pages: it only opens while the vault is open, also when the
+    // Access PIN opened it. Exactly these steps of Settings ask Face ID or Touch ID once more, once each time, in their own
+    // words, and never take the Access PIN in its place (decided on 2026-12-21): Show, Copy and Change Recovery Key,
+    // Set (a first PIN), Change and Turn Off Access PIN, Export, Remove a device, Start Over in iCloud, Delete the iCloud Copy
+    // (asked at the delete itself, its page asks nothing), Delete the Rest and Turn Off iCloud.
+    static let settingsSteps: [Ask] = [.showKey,.copyKey,.changeKey,.setAccessPIN,.changeAccessPIN,.turnOffPIN,.export,.removeDevice,.startOver,.eraseCloud,.deleteRest,.turnOffCloud]
 
     // As it completes "TouchSafe is trying to ...".
     var phrase: String {
@@ -29,6 +36,9 @@ enum Ask: String, CaseIterable, Sendable {
         case .copyKey: return "copy your Recovery Key"
         case .export: return "export your vault"
         case .removeDevice: return "remove a device"
+        case .changeAccessPIN: return "change your Access PIN"
+        case .deleteRest: return "delete the rest of the iCloud copy"
+        case .turnOffCloud: return "turn off iCloud"
         }
     }
 

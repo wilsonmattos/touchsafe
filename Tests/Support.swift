@@ -61,6 +61,7 @@ final class DemoDevice: @unchecked Sendable {
     var keyProblem: Error?          // what the key does after a yes
     var now = 1_800_000_000
     var note: KeychainNote?         // what this device keeps in its Keychain
+    var share: ShareDevice?         // its sharing keys, for a service that forgets them with the vault
     init(_ url: URL? = nil,key: SymmetricKey = SymmetricKey(size:.bits256),reached: @escaping @Sendable (Step) -> Void = { _ in }) throws {
         folder = VaultFolder(url:try url ?? scratchFolder().appendingPathComponent("TouchSafe",isDirectory:true),reached:reached)
         self.key = key
@@ -81,7 +82,7 @@ final class DemoDevice: @unchecked Sendable {
                 if let problem = self.keyProblem { throw problem }
                 return try self.opened(file)
             }
-        },passcode:{ [unowned self] _ in if let no = self.refusal { throw no } }),clock:{ [unowned self] in self.now },note:NoteKeeper(read:{ [unowned self] in self.note },write:{ [unowned self] in self.note = $0 }))
+        },passcode:{ [unowned self] _ in if let no = self.refusal { throw no } }),clock:{ [unowned self] in self.now },note:NoteKeeper(read:{ [unowned self] in self.note },write:{ [unowned self] in self.note = $0 }),share:share)
     }
     private func opened(_ file: URL) throws -> (bytes: Data?,envelope: DeviceFile,key: SymmetricKey) {
         guard FileManager.default.fileExists(atPath:file.path) else { return (nil,Self.blank,key) }

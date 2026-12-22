@@ -89,6 +89,9 @@ actor DemoCloudSession: VaultSession {
     func choose(_ question: Question,_ answer: Answer) async throws -> [Item] { try await vault.choose(question,answer) }
     func export(to file: URL,password: String,_ progress: @escaping Export.Progress) async throws -> ExportReport { try await vault.export(to:file,password:password,progress) }
     func importing(_ file: ExportContents,_ progress: @escaping Export.Progress) async throws -> Imported { try await vault.importing(file,progress) }
+    func people() async -> SharingBook { await vault.people() }
+    func sharing<T: Sendable>(_ work: @escaping @Sendable (SharingBook,UUID,Int) throws -> (T,SharingBook)) async throws -> T { try await vault.sharing(work) }
+    func take(_ received: ReceivedShare,as id: UUID,adding: [NewPhoto]) async throws -> [Item] { try await vault.take(received,as:id,adding:adding) }
     func connect(_ secret: CloudSecret) async throws -> [Item] { now.status = CloudStatus(on:true,passwordSaved:false); return await items() }
     func useThisAccount() async throws -> [Item] { now.status.otherAccount = false; now.status.onlyInOther = 0; return await items() }
     func startedOver(_ secret: CloudSecret) async throws -> [Item] { now.status = CloudStatus(on:true,passwordSaved:false); return await items() }

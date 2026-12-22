@@ -54,7 +54,7 @@ struct FileShareWays: View {
         Panel(title:"Share the file",text:file.name) {
             VStack(spacing:10) {
                 ForEach(Handover.ways,id:\.name.rawValue) { way in
-                    if NSSharingService(named:way.name)?.canPerform(withItems:[file.url]) == true {
+                    if HandOff.can(way.name,[file.url]) {
                         BigButton(way.title,symbol:way.symbol) { handing = true; Handover.now.send(file,by:way.name,from:desk.window) { model.sharing = nil } }
                     }
                 }

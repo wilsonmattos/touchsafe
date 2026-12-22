@@ -3,11 +3,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 // The one window. Nothing in it can be seen in a shared or recorded screen.
-final class SafeWindow: NSWindow {
+class SafeWindow: NSWindow {
+    static let least = NSSize(width:740,height:520)
     let stage: Stage
-    private let desk: Desk
+    private let desk: Desk, usual: NSSize
     init(_ desk: Desk,size: NSSize = NSSize(width:1120,height:760)) {
-        self.desk = desk
+        self.desk = desk; usual = size
         stage = Stage(desk)
         super.init(contentRect:NSRect(origin:.zero,size:size),styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:true)
         title = "TouchSafe"
@@ -17,13 +18,27 @@ final class SafeWindow: NSWindow {
         isReleasedWhenClosed = false
         isRestorable = false                // macOS would keep a picture of it
         tabbingMode = .disallowed
-        contentMinSize = NSSize(width:740,height:520)
+        contentMinSize = Self.least
         collectionBehavior = [.fullScreenPrimary]
         acceptsMouseMovedEvents = true
         contentView = stage
         desk.window = self
     }
     override func sendEvent(_ event: NSEvent) { if !desk.key(event) { super.sendEvent(event) } }
+
+    // Every way of opening it comes here: the start, the Dock, the Window menu, a file. One in the Dock comes back as macOS does it.
+    func open() {
+        if isMiniaturized { deminiaturize(nil) } else { place() }
+        makeKeyAndOrderFront(nil)
+    }
+    var screenInUse: NSRect? { Placement.screenInUse }
+    // Only while it is not on the screen, so an open window never jumps. Hidden with the app counts as not there.
+    func place() {
+        guard !isVisible || NSApp.isHidden, !isMiniaturized, !styleMask.contains(.fullScreen), let screen = screenInUse else { return }
+        setFrame(Placement.frame(Placement.size ?? usual,in:screen),display:false)
+    }
+    // The person let go of its edge: this size is theirs. Not the smaller one of a small screen, nor that of a full screen.
+    func keepSize() { if !styleMask.contains(.fullScreen) { Placement.size = frame.size } }
 }
 
 // The content, and above it the cover with the lock screen. While the cover is there the content is
@@ -66,6 +81,7 @@ final class Stage: NSView, NSServicesMenuRequestor {
         if !needed, desk.front == .nothing { DispatchQueue.main.async { [desk] in desk.find(selecting:false) } }     // ready to type
     }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); show() }
+    override func viewDidEndLiveResize() { super.viewDidEndLiveResize(); (window as? SafeWindow)?.keepSize() }
 
     // Dropping. A picture may be dropped while another app is in front: the cover opens for as long as the drag is over the window.
     private func spot(_ drag: any NSDraggingInfo) -> Desk.Target? {
@@ -96,8 +112,8 @@ final class Stage: NSView, NSServicesMenuRequestor {
     // Only data and files that are there already. A promised file would have to be written somewhere first.
     @discardableResult func take(_ board: NSPasteboard,_ target: Desk.Target) -> Bool {
         if let file = (board.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL])?.first {
-            // A shared entry, dropped from Finder: opened, not read as a picture or kept as a file.
-            if file.pathExtension.lowercased() == EntryFile.fileEnding { model.entryArrived(file); return true }
+            // A card or a share, dropped from Finder: opened, not kept as a file.
+            if [ShareRules.shareExtension,ShareRules.cardExtension].contains(file.pathExtension.lowercased()) { desk.model.receive(file); return true }
             Task { await desk.take(target) { try Incoming.any(file) } }
             return true
         }

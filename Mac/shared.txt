@@ -5,7 +5,6 @@ App/CloudView.swift
 App/Components.swift
 App/CutView.swift
 App/DoorView.swift
-App/EntryView.swift
 App/Incoming.swift
 App/KindView.swift
 App/Likeness.swift
@@ -21,3 +20,6 @@ App/SideChoice.swift
 App/Sign.swift
 App/Theme.swift
 App/TrashView.swift
+App/PeopleView.swift
+App/SharePages.swift
+App/OpeningFileView.swift
