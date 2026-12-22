@@ -797,7 +797,13 @@ enum CloudTests { @MainActor static func run() async {
     // seconds after the answer, as iPhones with the Dynamic Island do since iOS 18.4; after brings the sheet after the answer.
     let orders: [(String,[DemoFaceSheet.Step])] = ["first","late","slow","after"].map { ($0,DemoFaceSheet.steps($0)!) }
         + [("longer",[.scene(.inactive),.wait(0.3),.answer,.wait(4.5),.scene(.active)])]
-    func play(_ steps: [DemoFaceSheet.Step],_ gear: Gear,_ model: AppModel) { gear.questions.around = { await DemoFaceSheet.play(steps) { model.moved(to:$0) } } }
+    // `left`: how often the app still comes or goes for the questions asked so far. 0: all of the sheet has played.
+    @MainActor final class Played { var left = 0 }
+    @discardableResult func play(_ steps: [DemoFaceSheet.Step],_ gear: Gear,_ model: AppModel) -> Played {
+        let played = Played(), scenes = steps.filter { if case .scene = $0 { return true } else { return false } }.count
+        gear.questions.around = { await MainActor.run { played.left += scenes }; await DemoFaceSheet.play(steps) { model.moved(to:$0); played.left -= 1 } }
+        return played
+    }
     await test("T-505 with Face ID's sheet in every order a device may use, Show Recovery Key shows the key after the yes, and it stays") {
         DemoFaceSheet.pace = 0.2; defer { DemoFaceSheet.pace = 1 }     // the order counts here, T-502 plays the time as on a device
         for (name,steps) in orders {
@@ -814,11 +820,11 @@ enum CloudTests { @MainActor static func run() async {
             let gear = try Gear(try Sky()), copies = Copies()
             var phone = PhoneActions(); phone.copy = { copies.texts.append($0); copies.reach.append($1) }
             let model = try await keyPage(gear,phone), old = await model.backupPassword(), before = gear.questions.asked.count
-            play(steps,gear,model)
+            let played = play(steps,gear,model)
             model.desk.question = .changeKey; await model.answerCloud()
             let made = await model.backupPassword()
             try expect(made != nil && made != old && model.desk.key == made,"\(name): the new key is not shown: \(model.desk.problem ?? "")")
-            try await until("\(name): in front again after the sheet of the change") { !model.showsCover }; try await Task.sleep(for:.milliseconds(300))      // a person looks before Copy
+            try await until("\(name): in front again after the sheet of the change") { played.left == 0 && !model.showsCover }
             await model.copyRecoveryKey()
             try expect(copies.texts == [made!] && copies.reach == [.nearbyDevices],"\(name): \(copies.texts.count) copies, reach \(copies.reach): \(model.banner?.text ?? "no words")")
             try expect(model.banner?.text == "Copied. Gone from the clipboard in 30 seconds." && model.desk.key == made,"\(name): the words \(model.banner?.text ?? "none"), or Copy hid the key")
@@ -1887,11 +1893,11 @@ enum CloudTests { @MainActor static func run() async {
         let other = model.desk.devices.first { !$0.isThis }!
         for order in ["first","late","slow","after"] {
             (model.desk.question,model.desk.problem) = (nil,nil)
-            play(DemoFaceSheet.steps(order)!,gear,model)
+            let played = play(DemoFaceSheet.steps(order)!,gear,model)
             await model.askRemove(other)
             try expect(model.desk.question == .remove(other) && !model.showsCover && model.desk.problem == nil,
                        "\(order): question \(String(describing:model.desk.question)), covered \(model.showsCover), \(model.desk.problem ?? "no words")")
-            try await Task.sleep(for:.seconds(1))          // the rest of the sheet has played
+            try await until("\(order): the rest of the sheet") { played.left == 0 }
             try expect(model.desk.question == .remove(other) && !model.showsCover,"\(order): the warning went with the sheet")
         }
         // Still inactive long after the answer, as after a pull at Control Center: no warning, and the words say so.

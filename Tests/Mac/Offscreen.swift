@@ -36,8 +36,8 @@ import SwiftUI
         if opens { await until("open") { model.isOpen } }
         await settle()
     }
-    func until(_ what: String,_ done: () -> Bool) async {
-        let end = ContinuousClock.now+(.seconds(60))        // this Mac can be busy with other work
+    func until(_ what: String,seconds: Double = 60,_ done: () -> Bool) async {
+        let end = ContinuousClock.now+(.seconds(seconds))       // this Mac can be busy with other work
         while !done(), ContinuousClock.now < end { try? await Task.sleep(for:.milliseconds(10)) }
         if !done() { print("       waited in vain for: \(what)") }
     }

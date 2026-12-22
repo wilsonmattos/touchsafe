@@ -189,13 +189,20 @@ enum MacTests { @MainActor static func run() async {
     }
     // Touch ID's dialog can put the app behind it, and then the Mac's watch covers it as for any other app in front.
     await test("T-507 on the Mac, with Touch ID's dialog in front of the app in every order, a PIN is shown after the yes, and turning the Access PIN off asks first") {
+        // The order counts here, not the time. Faster, the cover that follows a yes stays well within its second of grace on a slow Mac too.
+        DemoFaceSheet.pace = 0.2; defer { DemoFaceSheet.pace = 1 }
         for order in ["first","late","slow","after"] {
             let o = await Offscreen(.every,pin:true); defer { o.close(); DemoFaceSheet.steps = nil; DemoFaceSheet.moved = nil }
             DemoFaceSheet.steps = DemoFaceSheet.steps(order)
-            DemoFaceSheet.moved = { [weak o] scene in if scene == .active { o?.watch.back() } else { o?.watch.otherAppInFront() } }
+            var came = false, went = false          // the cover of the question's own dialog
+            DemoFaceSheet.moved = { [weak o] scene in
+                if scene == .active { o?.watch.back(); went = came } else { o?.watch.otherAppInFront(); came = o?.model.showsCover == true }
+            }
             guard let card = o.model.item(Demo.harbor.id) else { throw Failed(message:"no card") }
             o.model.path = [card.id]; await o.model.reveal(.pin,of:card)
-            if order == "after" { try await Task.sleep(for:.seconds(0.8)) }
+            // In the order "after" the dialog comes only after the answer. The PIN itself goes after ten seconds.
+            await o.until("\(order): the dialog came and went",seconds:6) { went }
+            try expect(came && went,"\(order): the dialog did not cover the app and go, so this proves nothing")
             try expect(o.model.isRevealed(.pin,of:card.id) && !o.model.showsCover,"\(order): not shown after the yes")
             o.model.openPin(); await o.until("the PIN is on") { o.model.pin.state.isOn }
             await o.model.turnOffPin()
@@ -399,7 +406,7 @@ enum MacTests { @MainActor static func run() async {
         typed(); o.watch.inFront = { false }
         o.watch.otherAppInFront()
         try expect(o.model.backup.page == .export && o.model.backup.password == exportWords,"closed before the check")
-        try await Task.sleep(for:.milliseconds(400))
+        await o.until("the page closed by the click-away") { o.model.backup.page == nil }
         try expect(o.model.settings && o.model.backup.page == nil && o.model.backup.password.isEmpty && o.model.isOpen,"after the check: page \(String(describing:o.model.backup.page)), Settings \(o.model.settings)")
         o.watch.inFront = { true }; o.watch.back()
         // A file panel is open: the page stays until the step is over and the next check comes.
@@ -408,7 +415,7 @@ enum MacTests { @MainActor static func run() async {
         try await Task.sleep(for:.milliseconds(400))
         try expect(o.model.backup.page == .export && o.model.backup.password == exportWords,"a click-away closed the page under a file panel")
         o.model.backup.picking = false
-        try await Task.sleep(for:.milliseconds(400))
+        await o.until("the page closed after the step") { o.model.backup.page == nil }
         try expect(o.model.backup.page == nil && o.model.backup.password.isEmpty && o.model.settings,"the page stayed after the step")
         // Back in front before the check: nothing closes.
         typed(); o.watch.otherAppInFront(); o.watch.inFront = { true }; o.watch.back()
@@ -543,7 +550,7 @@ enum MacTests { @MainActor static func run() async {
         StandInWays.answer?(copy)
         try expect((try Data(contentsOf:copy)) == sealed && o.model.people.cardSaved && !there(file) && !o.model.stepRuns,"not saved after another app was in front")
         // The step is over: the click-away closes the page, and the minutes count again.
-        try await Task.sleep(for:.milliseconds(400))
+        await o.until("the page closed after the save") { o.model.people.page == nil }
         try expect(o.model.people.page == nil && o.model.settings && there(copy),"the page stayed after the save")
         o.clock.now = start+700+181; o.watch.tick()
         try expect(!o.model.isOpen && there(copy),"never idle again, or the saved copy went")
