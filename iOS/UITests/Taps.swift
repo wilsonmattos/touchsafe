@@ -118,7 +118,7 @@ final class Taps: Hands {
             wait(app.buttons["Copied Issuer phone"],"the check mark",2); XCTAssertEqual(pasted(),"8005550142")
         }
     }
-    // T-88: two touches from the page, a word the first time, and no Save Image in the sheet. Copy is there.
+    // T-88: two touches from the page, a word the first time, and Save Image and Copy in the sheet.
     func testShare() {
         app.launchArguments = ["-demo","full","-screen","item","-toldSharing","NO"]; app.launch()
         wait(app.buttons["Share Picture"],"Share"); press("Share Picture"); wait(app.staticTexts["Share which picture?"],"the question",3); sleep(1); keep("1which"); measure("which")
@@ -128,7 +128,7 @@ final class Taps: Hands {
         if app.cells["View More"].exists { app.cells["View More"].tap(); sleep(1); keep("3sheet-open") }
         let offered = Set((sheet.cells.allElementsBoundByIndex+sheet.buttons.allElementsBoundByIndex).map(\.label)); note("sheet: \(offered.sorted().joined(separator:" | "))")
         XCTAssert(offered.contains("Print"),"the actions cannot be read")
-        XCTAssertFalse(offered.contains("Save Image"),"the sheet offers Save Image"); XCTAssert(offered.contains("Copy") || offered.contains("Copy Photo"),"the sheet does not offer Copy")
+        XCTAssert(offered.contains("Save Image"),"the sheet does not offer Save Image"); XCTAssertFalse(offered.contains("Assign to Contact"),"the sheet offers Assign to Contact"); XCTAssert(offered.contains("Copy") || offered.contains("Copy Photo"),"the sheet does not offer Copy")
         app.launchArguments = ["-demo","full","-screen","item","-toldSharing","YES"]; app.launch()
         wait(app.buttons["Share Picture"],"Share"); press("Share Picture"); wait(app.staticTexts["Share which picture?"],"the question",3); sleep(1); press("Front"); if !sheet.waitForExistence(timeout:10) { keep("no-sheet"); XCTFail("no sheet after two touches") }
         sleep(7); XCTAssert(sheet.exists,"the sheet went away by itself")      // longer than the app waits for it to appear
@@ -138,6 +138,35 @@ final class Taps: Hands {
         app.buttons["Front picture"].tap(); wait(app.descendants(matching:.any)["picture"].firstMatch,"the picture"); press("Share Picture"); wait(sheet,"the sheet over the picture"); sleep(1); keep("5over-picture")
     }
     func testShareTargets() { shareTargets() }
+    // A plain file: the sheet has the same ways as before, and its top shows the app's sign and no page of the file.
+    func testFileSheet() {
+        open("mixed","fileShare",["-toldSharing","YES"]); let sheet = app.otherElements["ActivityListView"].firstMatch; wait(sheet,"the share sheet",20); wait(app.cells["Print"].firstMatch,"its actions"); sleep(2); keep("1sheet")
+        if app.cells["View More"].exists { app.cells["View More"].tap(); sleep(1) }; keep("2open")
+        note("file sheet: "+Set((sheet.cells.allElementsBoundByIndex+sheet.buttons.allElementsBoundByIndex).map(\.label)).sorted().joined(separator:" | "))
+        note("top: "+app.navigationBars.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator:" | ")+" / "+sheet.staticTexts.allElementsBoundByIndex.prefix(4).map(\.label).joined(separator:" | "))
+    }
+    // Save Image, with an invented picture: iOS asks once and the app goes on, after a no and after a yes. Without the words in
+    // Info.plist iOS would end it here.
+    func testSaveImage() {
+        app.resetAuthorizationStatus(for:.photos)
+        for answer in ["Don","Allow"] {
+            app.launchArguments = ["-demo","full","-screen","photo","-toldSharing","YES"]; app.launch()
+            wait(app.descendants(matching:.any)["picture"].firstMatch,"the picture"); press("Share Picture")
+            let save = app.cells["Save Image"].firstMatch; wait(app.cells["Print"].firstMatch,"the sheet")
+            if !save.exists, app.cells["View More"].exists { app.cells["View More"].tap() }
+            for _ in 0..<3 where !save.waitForExistence(timeout:2) { app.otherElements["ActivityListView"].firstMatch.swipeUp(velocity:.slow) }
+            wait(save,"Save Image"); guard save.exists else { keep("missing"); return }
+            save.tap()
+            let asks = home.alerts.firstMatch; let asked = asks.waitForExistence(timeout:10); keep("asked-\(answer)")
+            XCTAssert(asked,"iOS does not ask"); if asked {
+                note(asks.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator:" | "))
+                asks.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",answer)).firstMatch.tap()
+            }
+            sleep(4); keep("after-\(answer)"); XCTAssertEqual(app.state,.runningForeground,"the app is gone after Save Image")
+            XCTAssert(app.buttons["Share Picture"].exists || app.otherElements["ActivityListView"].exists,"the page is gone")
+            app.terminate(); app.resetAuthorizationStatus(for:.photos)
+        }
+    }
     func testSettings() {
         func brightness() -> CGFloat {
             var pixel = [UInt8](repeating:0,count:4); let image = XCUIScreen.main.screenshot().image.cgImage!

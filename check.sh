@@ -152,6 +152,10 @@ check() {
         local screens=()
         for f in "${app[@]}"; do if [ "$f" != App/Live.swift ] && [ "$f" != Mac/Live.swift ]; then screens+=("$f"); fi; done
         none layers "a screen goes around AppModel" 'DeviceVault|\bImagePictureCleaner\b|\bVaultSession\b|\bVaultService\b|\bLAContext\b|import +(LocalAuthentication|Security|CryptoKit|CloudKit)\b|\bSecureEnclave\b|\bSec(Item|Key|Access)[A-Z]|\bUIPasteboard\b|[uU]biquit|\bNSMetadataQuery\b|\bCKContainer\b|model\.(services|phone|session)\b|\bServices\(' "${screens[@]}"
+        # Their answers can come after a lock, so they come in at one place only (SystemPanel).
+        local panels=()
+        for f in "${app[@]}"; do case "$f" in App/SystemPanels.swift|Mac/DeskPanels.swift|Mac/SaveFile.swift) ;; *) panels+=("$f") ;; esac; done
+        none layers "a panel of the system that a lock does not end; use choosesFile, movesFile, choosesPhoto or Desk.ask" '\.(fileImporter|fileMover|fileExporter|photosPicker)\(|\bPhotosPicker\(|\bPHPicker|UIDocumentPicker|[pP]anel\.(begin|runModal|beginSheetModal)\b' "${panels[@]}"
         # On the Mac each of these is a window of its own, outside the cover and open to a recording.
         local desk=(Mac/*.swift)
         while IFS= read -r f; do desk+=("$f"); done < Mac/shared.txt
@@ -268,7 +272,9 @@ check() {
         if [ ! -f "$list" ]; then echo "ok     private, without the private words: $list is not there, so they were not looked for"; said=1; fi ;;
     library)
         none library "a way into the photo library" 'UIImageWriteToSavedPhotosAlbum|UISaveVideoAtPath|\bPHPhotoLibrary\b|\bPHAsset|performChanges|import +Photos\b' "${core[@]}" "${app[@]}"
-        none library "asks for the photo library" 'NSPhotoLibrary' "$plist" "$project"
+        # Only to add to it, for Save Image in the system's share sheet. iOS ends the app without the words for that.
+        none library "asks to read the photo library" 'NSPhotoLibrary([^A]|A[^d])' "$plist" "$project" Mac/Info.plist
+        grep -q '<key>NSPhotoLibraryAddUsageDescription</key><string>[^<]' "$plist" || fail "library: the words for Save Image are missing, and iOS would end the app"
         # A picture that is asked for as a file lies in the app's own folder.
         none library "a picture on its way in as a file" 'loadFileRepresentation|loadInPlaceFileRepresentation|FileRepresentation\(|asCopy: *true' "${app[@]}" ;;
     reasons)

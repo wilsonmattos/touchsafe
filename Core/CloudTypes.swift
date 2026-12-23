@@ -16,7 +16,10 @@ enum CloudFinding: Equatable, Sendable {
     case looking                    // iCloud has not given its first full answer
     case downloading(Int)           // files that are still on their way
     case ready(Int)                 // one touch connects. 0: the password is here before the files
-    case needsPassword(Int)         // files are here, the password is not
+    case needsPassword(Int)         // files are here, and the password that counts is not
+    case unproven                   // no file is here, and this iCloud had other passwords before: only the person knows the newest one
+    case missing(Int)               // iCloud named files and never brought them, so nothing shows which password is the newest one.
+                                    // The number of device files at the top, here or not
     case asksPassword(Int)          // both are here, but the enrolled faces changed, so somebody has to type it
     case nothing                    // a full answer, and it is empty
 }
@@ -69,6 +72,8 @@ struct CloudStatus: Equatable, Sendable {
     var leftBehind = false                  // another device started over in iCloud and set this device's Recovery Key aside.
                                             // Nothing is read, sent or erased there until this device connects with the new one
     var keyChanged = false                  // the Recovery Key was changed on another device, and the new one is not here. `older` asks for it
+    var foreign = false                     // its own file is gone from iCloud, and the files there have a Recovery Key that it never had.
+                                            // Another copy was begun, or this device was removed and the key changed. `older` asks for it
     var gone = false                        // off: the iCloud copy was deleted elsewhere, so iCloud was turned off here. The items stay
     var unfinished = false                  // off: Delete the iCloud Copy did not erase everything yet
     var removed = false                     // this device was removed on another one, and erases everything TouchSafe keeps here
@@ -95,6 +100,7 @@ struct EraseCheck: Equatable, Sendable {
 struct Erased: Equatable, Sendable {
     var devices = 0, copies = 0, pictures = 0, folders = 0, others = 0     // folders: those that a Start Over set aside
     var left = 0                            // entries still in iCloud. Then the Recovery Key stays in iCloud Keychain too
+    var stopped = false                     // a Not Put Back folder could not go, so nothing after it was erased, see CloudBox.eraseAll
     var keys = 0, keysLeft = 0              // Recovery Keys removed from iCloud Keychain, and those that could not be
     var files: Int { devices+copies+pictures+others }
     // Nothing is left in iCloud, and no Recovery Key in iCloud Keychain. Until then Settings offers Delete the Rest.
@@ -137,6 +143,8 @@ extension VaultSession {
     func useThisAccount() async throws -> [Item] { throw Problem("iCloud is not available here.") }
     // After CloudService.startOver: connects with the new Recovery Key, and every picture that is here is sent again.
     func startedOver(_ secret: CloudSecret) async throws -> [Item] { throw Problem("iCloud is not available here.") }
+    // Get My Items: what a typed key that was replaced opens comes into the list. Connects nothing.
+    func oldItems(_ key: OldKey,without: Bool,while pass: StepPass) async throws -> OldItems { throw Problem("iCloud is not available here.") }
     // Change Recovery Key: the new one is kept, the old one stays until every file that it locks was sealed again.
     func changeKey(_ secret: CloudSecret) async throws { throw Problem("iCloud is not available here.") }
     func disconnect() async throws {}

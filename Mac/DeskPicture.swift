@@ -6,17 +6,14 @@ import UniformTypeIdentifiers
 extension Desk {
     func chooseFile() {
         guard let target = usualTarget else { return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.item]
-        panel.message = "Choose a picture of the item, or any file up to 50 MB."
-        panel.prompt = "Choose"
-        openPanel = panel
-        panel.begin { [weak self] answer in
-            MainActor.assumeIsolated {
-                self?.openPanel = nil
-                guard answer == .OK, let file = panel.url else { return }
-                Task { await self?.take(target) { try Incoming.any(file) } }
-            }
+        ask {
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.item]
+            panel.message = "Choose a picture of the item, or any file up to 50 MB."
+            panel.prompt = "Choose"
+            return panel
+        } answered: { [weak self] file in
+            if let file { Task { await self?.take(target) { try Incoming.any(file) } } }
         }
     }
     func pastePicture() {
@@ -27,6 +24,7 @@ extension Desk {
     func chooseCamera() {
         guard usualTarget != nil, let window = window, let stage = window.contentView as? Stage else { return }
         let menu = NSMenu()
+        menu.delegate = cameraMenu
         menu.addItem(Self.cameraItem())
         window.makeFirstResponder(stage)        // the picture is handed to whoever has the keys
         menu.popUp(positioning:nil,at:stage.convert(window.mouseLocationOutsideOfEventStream,from:nil),in:stage)
@@ -37,4 +35,15 @@ extension Desk {
         item.isEnabled = false
         return item
     }
+}
+
+// The File menu, and the one of Use iPhone Camera: each time one of them opens, a nearby iPhone is offered.
+// The limit: a picture that was asked for before a lock still comes in when one of these menus was opened again after the unlock,
+// for whatever reason. macOS puts its own items in place of ours and says neither which one was chosen nor which request a
+// picture answers. Counting only a menu whose camera item was highlighted would depend on macOS telling that for the keyboard
+// and for VoiceOver too, which only a real menu can show, and where it did not, a picture that was asked for would be lost.
+@MainActor final class CameraMenu: NSObject, NSMenuDelegate {
+    private weak var desk: Desk?
+    init(_ desk: Desk) { self.desk = desk }
+    func menuWillOpen(_ menu: NSMenu) { if let desk, desk.model.isOpen { desk.camera = SystemPanel(desk.model) } }
 }

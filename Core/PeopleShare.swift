@@ -261,10 +261,8 @@ struct SharingBook: Equatable, Sendable {
     }
     // The 6 words for a card that came from a distance: from both cards when it answers one of the owner's own cards (one
     // call then verifies both ways), from its keys alone otherwise.
-    func words(for card: PersonCard) throws -> [String] {
-        if let digest = answered(card) { return try SixWords.of(answered:digest,reply:card) }
-        return try card.words
-    }
+    func words(for card: PersonCard) throws -> [String] { try seed(for:card).words() }
+    func seed(for card: PersonCard) throws -> SixWords.Seed { try answered(card).map { try SixWords.seed(answered:$0,reply:card) } ?? card.seed }
     // Whether the owner may send their own card back to answer this one: not a reply to one of theirs (that one is
     // checked with the words from both cards), not their own card, and not one that can never be added.
     func canAnswer(_ card: PersonCard) -> Bool {
@@ -396,11 +394,13 @@ struct PersonCard: Equatable, Sendable {
         return codes.count == 1 ? cards.first : nil
     }
     // The 6 words of this card alone, from its keys.
-    var words: [String] { get throws { try SixWords.of(devices) } }
+    var words: [String] { get throws { try seed.words() } }
+    var seed: SixWords.Seed { get throws { try SixWords.seed(devices) } }
     // The 6 words of this reply and the card it answers, on the screen of the owner who made the reply.
-    func words(answering original: PersonCard) throws -> [String] {
+    func words(answering original: PersonCard) throws -> [String] { try seed(answering:original).words() }
+    func seed(answering original: PersonCard) throws -> SixWords.Seed {
         guard answers == original.digest else { throw Problem("This card does not answer that one. Nothing was added.") }
-        return try SixWords.of(answered:original.digest,reply:self)
+        return try SixWords.seed(answered:original.digest,reply:self)
     }
 }
 
@@ -409,20 +409,28 @@ struct PersonCard: Equatable, Sendable {
 enum SixWords {
     static let rounds = 100_000
     private static let failed = Problem("The 6 words could not be made. Nothing was added.")
+    // All that the slow derivation needs: public keys or fingerprints, and no name. It goes to another thread for about a
+    // second, also over a lock, so nothing else goes with it.
+    struct Seed: Equatable, Sendable {
+        fileprivate let keys: Data, salt: String
+        func words(rounds: Int = SixWords.rounds) throws -> [String] { try SixWords.derive(keys,salt:salt,rounds:rounds) }
+    }
+    static func of(_ devices: [DeviceKeys],rounds: Int = rounds) throws -> [String] { try seed(devices).words(rounds:rounds) }
+    static func of(answered digest: Data,reply: PersonCard,rounds: Int = rounds) throws -> [String] { try seed(answered:digest,reply:reply).words(rounds:rounds) }
     // One card: every key on it.
-    static func of(_ devices: [DeviceKeys],rounds: Int = rounds) throws -> [String] {
+    static func seed(_ devices: [DeviceKeys]) throws -> Seed {
         guard !devices.isEmpty else { throw failed }
         var keys = Data()
         for d in DeviceKeys.sorted(devices) { keys += d.agree+d.sign }
-        return try derive(keys,salt:"TouchSafe/words/1",rounds:rounds)
+        return Seed(keys:keys,salt:"TouchSafe/words/1")
     }
     // A card and the reply that answers it: both whole cards, in that order, so the words change when either one does,
     // and nothing can move from one card to the other. Both owners find the same words; the reply must name the card.
-    static func of(answered digest: Data,reply: PersonCard,rounds: Int = rounds) throws -> [String] {
+    static func seed(answered digest: Data,reply: PersonCard) throws -> Seed {
         guard digest.count == 32, reply.answers == digest else { throw failed }
-        return try derive(digest+reply.digest,salt:"TouchSafe/words/2",rounds:rounds)
+        return Seed(keys:digest+reply.digest,salt:"TouchSafe/words/2")
     }
-    private static func derive(_ keys: Data,salt text: String,rounds: Int) throws -> [String] {
+    fileprivate static func derive(_ keys: Data,salt text: String,rounds: Int) throws -> [String] {
         guard rounds > 0, !keys.isEmpty else { throw failed }
         let salt = [UInt8](Data(text.utf8))
         var out = [UInt8](repeating:0,count:8)

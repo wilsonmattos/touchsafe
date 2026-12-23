@@ -65,6 +65,7 @@ enum SendEnd: Equatable, Sendable {
     var removing: Person?                   // the question "Remove …?" is on the page
     var working = false
     var picking = false                     // the Mac's save panel is open for the file on its way out (Mac/SaveFile.swift)
+    var copying = false                     // a place was chosen there, and the copy is being made
     var problem: String?
     // Cards and shares that another app handed over, in order, until the vault is open and nothing else is in front. Each is
     // still sealed or public. They outlive a lock.
@@ -125,6 +126,7 @@ enum PeopleWords {
     }
     // Save as File…, on the Mac. A card opens at any time; a share only for its 24 hours, also from a saved file.
     static let saveAsFile = "Save as File…"
+    static let chooseWay = "Choose How to Send"         // the Mac's share menu once more
     static let saveCardNote = "Save your card, then send the file any way you like."
     static let cardSaved = "Your card is saved as a file. Now send it to them."
     // True at any time: before the card is sent, after a send or a save that failed or was canceled, and once it is saved.
@@ -148,7 +150,7 @@ enum PeopleWords {
         let p = Person(id:UUID(),name:"A",cardName:"B",devices:[],stamp:Mark(count:1,device:UUID()))
         return [unavailable,row,note,nobody,nameNote,addNote,showNote,scanNote,sendNote,wordsNote,removeText,personNote,updated("A"),labelNote,callsThemselves(p) ?? "",
                 shareNote("A"),pickNote,nobodyToShare,receivedNote,unknownSender,ownCard,fingerprint("ABCD EF01"),updatedBy("A"),sendBack,backNote,needName,
-                sentBackNote("A"),saveAsFile,saveCardNote,cardSaved,savedBackNote("A"),saveShareNote("A"),replyNote("A"),notAdded("A"),notCard,unreadFile,waitFirst,waitText,tooMany]
+                sentBackNote("A"),saveAsFile,chooseWay,saveCardNote,cardSaved,savedBackNote("A"),saveShareNote("A"),replyNote("A"),notAdded("A"),notCard,unreadFile,waitFirst,waitText,tooMany]
     }
 }
 
@@ -159,37 +161,35 @@ extension AppModel {
     // How long a sealed share or a card file stays here, which is not how long the share opens (ShareRules.life).
     static let shareLife = Duration.seconds(ShareRules.copyKept)
 
-    // One step on the book. A lock meanwhile drops the answer.
-    private func peopleStep<T: Sendable>(_ work: (any VaultSession,ShareDevice) async throws -> T) async throws -> T {
-        guard isOpen, let session = session, let me = services.share else { throw Problem(PeopleWords.unavailable) }
-        let turn = visit
-        let answer = try await work(session,me)
-        guard turn == visit else { throw LockProblem.canceled }
-        return answer
+    // One step on the book, in the opening that the work began in and never in a later one: a wait before it can have crossed a
+    // lock and the next unlock. A lock meanwhile drops the answer.
+    private func peopleStep<T: Sendable>(_ here: Here,_ work: (any VaultSession,ShareDevice) async throws -> T) async throws -> T {
+        try still(here)
+        guard let me = services.share else { throw Problem(PeopleWords.unavailable) }
+        // What it refuses with can name a person in People, so after a lock that is dropped as well.
+        do {
+            let answer = try await work(here.session,me)
+            try still(here)
+            return answer
+        } catch { throw holds(here) ? error : LockProblem.canceled }
     }
     // One step at a time. A problem is shown on the page; a cancel or a lock says nothing.
-    private func peopleWork(_ work: (Int) async throws -> Void) async {
-        guard isOpen, !people.working else { return }
-        let turn = visit
+    private func peopleWork(_ work: (Here) async throws -> Void) async {
+        guard isOpen, !people.working, let here else { return }
         (people.working,people.problem) = (true,nil)
-        do { try await work(turn) } catch {
-            if turn == visit, !(error is LockProblem) { people.problem = error.localizedDescription; phone.feel(.warning) }
+        do { try await work(here) } catch {
+            if holds(here), !(error is LockProblem) { people.problem = error.localizedDescription; phone.feel(.warning) }
         }
-        if turn == visit { people.working = false }
+        if holds(here) { people.working = false }
     }
     func loadPeople() async {
         guard isOpen, let session = session else { return }
         let turn = visit, book = await session.people()
         if turn == visit { people.book = book }
     }
-    // The words of a card are slow on purpose, so they are found away from the screen.
-    nonisolated static func words(_ card: PersonCard) async throws -> [String] { try await Task.detached(priority:.userInitiated) { try card.words }.value }
-    nonisolated static func words(for card: PersonCard,in book: SharingBook) async throws -> [String] {
-        try await Task.detached(priority:.userInitiated) { try book.words(for:card) }.value
-    }
-    nonisolated static func words(of reply: PersonCard,answering original: PersonCard) async throws -> [String] {
-        try await Task.detached(priority:.userInitiated) { try reply.words(answering:original) }.value
-    }
+    // The words of a card are slow on purpose, so they are found away from the screen. Only the seed goes there, never a card or
+    // People: a lock can come meanwhile, and no name stays in memory for it.
+    nonisolated static func words(_ seed: SixWords.Seed) async throws -> [String] { try await Task.detached(priority:.userInitiated) { try seed.words() }.value }
     // After each unlock: this device's keys into People, so the owner's other devices learn them through iCloud. Makes none.
     func adoptShareKeys() {
         guard let session = session, let me = services.share else { return }
@@ -215,10 +215,10 @@ extension AppModel {
     func closePeople() { if people.page == .people { endPeople() } }
     @discardableResult func saveMyName(_ typed: String) async -> Bool {
         var kept = false
-        await peopleWork { turn in
-            try await peopleStep { session,_ in try await session.setName(typed) }
-            let book = await session?.people() ?? people.book
-            guard turn == visit else { return }
+        await peopleWork { here in
+            try await peopleStep(here) { session,_ in try await session.setName(typed) }
+            let book = await here.session.people()
+            guard holds(here) else { return }
             (people.book,kept) = (book,true)
             let next = people.then ?? .list
             people.then = nil
@@ -227,10 +227,10 @@ extension AppModel {
         return kept
     }
     private func makeCard(file: Bool) async {
-        await peopleWork { turn in
-            let card = try await peopleStep { session,me in try await session.myCard(me) }
-            let words = try await Self.words(card)
-            guard turn == visit, people.step == (file ? .sendCard : .showCode) else { return }
+        await peopleWork { here in
+            let card = try await peopleStep(here) { session,me in try await session.myCard(me) }
+            let words = try await Self.words(card.seed)
+            guard holds(here), people.step == (file ? .sendCard : .showCode) else { return }
             (people.card,people.cardWords) = (card,words)
             if file { try sendOut(card) }
         }
@@ -271,14 +271,14 @@ extension AppModel {
     // Scan Their Code: the person is there, which is the proof. Saved at once, then their page.
     func scanned(_ text: String) async {
         guard people.page == .people, people.step == .scan else { return }
-        await peopleWork { turn in
+        await peopleWork { here in
             let card = try PersonCard(text:text)
-            let book = await session?.people() ?? people.book
+            let book = await here.session.people()
             if book.isMine(card) { throw Problem(PeopleWords.ownCard) }
             let already: Bool = { if case .same = book.check(card) { return true } else { return false } }()
-            let id = try await peopleStep { session,_ in try await session.addPerson(card,proven:true) }
-            let next = await session?.people() ?? book
-            guard turn == visit, people.page == .people else { return }
+            let id = try await peopleStep(here) { session,_ in try await session.addPerson(card,proven:true) }
+            let next = await here.session.people()
+            guard holds(here), people.page == .people else { return }
             people.renameFirst = !already          // a new person's page opens on their name, prefilled from the card
             (people.book,people.step) = (next,.person(id))
             phone.feel(.done)
@@ -287,10 +287,10 @@ extension AppModel {
     }
     @discardableResult func renamePerson(_ id: UUID,_ typed: String) async -> Bool {
         var kept = false
-        await peopleWork { turn in
-            try await peopleStep { session,_ in try await session.renamePerson(id,to:typed) }
-            let book = await session?.people() ?? people.book
-            guard turn == visit else { return }
+        await peopleWork { here in
+            try await peopleStep(here) { session,_ in try await session.renamePerson(id,to:typed) }
+            let book = await here.session.people()
+            guard holds(here) else { return }
             (people.book,kept) = (book,true)
         }
         return kept
@@ -300,10 +300,10 @@ extension AppModel {
     func removePerson(_ person: Person) async {
         guard people.removing == person else { return }
         people.removing = nil
-        await peopleWork { turn in
-            try await peopleStep { session,_ in try await session.removePerson(person.id) }
-            let book = await session?.people() ?? people.book
-            guard turn == visit else { return }
+        await peopleWork { here in
+            try await peopleStep(here) { session,_ in try await session.removePerson(person.id) }
+            let book = await here.session.people()
+            guard holds(here) else { return }
             (people.book,people.step) = (book,.list)
             say("Removed \(person.name)")
         }
@@ -312,12 +312,13 @@ extension AppModel {
     // A card that came as a file. One signed by a key already trusted for that person updates them at once; any other card
     // waits for the 6 words, read on a call.
     private func cardArrived(_ card: PersonCard) async {
+        guard let here else { return }
         do {
-            let book = try await peopleStep { session,_ in await session.people() }
+            let book = try await peopleStep(here) { session,_ in await session.people() }
             switch book.check(card) {
             case .same(let id): say("\(book.people[id]?.name ?? card.name) is already in People")
             case .update(let id):
-                _ = try await peopleStep { session,_ in try await session.addPerson(card,proven:false) }
+                _ = try await peopleStep(here) { session,_ in try await session.addPerson(card,proven:false) }
                 say(PeopleWords.updated(book.people[id]?.name ?? card.name))
             case .words(nil):
                 // Keys of somebody in People that are not their own signed update: never offered for the 6 words.
@@ -332,12 +333,12 @@ extension AppModel {
                 people.canReply = book.canAnswer(card)
                 people.page = .card
                 let mine = people.startWords()
-                let words = try await Self.words(for:card,in:book)
+                let words = try await Self.words(book.seed(for:card))
                 guard people.wordsTurn == mine, people.checking == card else { return }
                 people.checkWords = words
             }
         } catch is LockProblem {
-        } catch { notice = Notice(title:"This card was not added",text:error.localizedDescription) }
+        } catch { if holds(here) { notice = Notice(title:"This card was not added",text:error.localizedDescription) } }
     }
     // The answer on the 6-word page. `name`: the owner's label, prefilled from the card on the page and editable there.
     func cardWordsMatch(_ match: Bool,name: String? = nil) async {
@@ -348,10 +349,10 @@ extension AppModel {
             return
         }
         guard !people.checkWords.isEmpty else { return }
-        await peopleWork { turn in
-            let id = try await peopleStep { session,_ in try await session.addPerson(card,proven:true,name:name) }
-            let book = await session?.people() ?? people.book
-            guard turn == visit else { return }
+        await peopleWork { here in
+            let id = try await peopleStep(here) { session,_ in try await session.addPerson(card,proven:true,name:name) }
+            let book = await here.session.people()
+            guard holds(here) else { return }
             endPeople()
             phone.feel(.done)
             say("Added \(book.people[id]?.name ?? card.name)")
@@ -361,11 +362,11 @@ extension AppModel {
     // the page shows the 6 words of both cards (reply.words(answering:)); confirming them adds the person.
     func sendCardBack() async {
         guard people.page == .card, let original = people.checking, people.canReply, people.replyCard == nil, !people.checkWords.isEmpty else { return }
-        await peopleWork { turn in
-            let reply = try await peopleStep { session,me in try await session.reply(to:original,me:me) }
+        await peopleWork { here in
+            let reply = try await peopleStep(here) { session,me in try await session.reply(to:original,me:me) }
             let mine = people.startWords()
-            let words = try await Self.words(of:reply,answering:original)
-            guard turn == visit, people.checking == original, people.wordsTurn == mine else { return }
+            let words = try await Self.words(reply.seed(answering:original))
+            guard holds(here), people.checking == original, people.wordsTurn == mine else { return }
             people.replyCard = reply
             people.checkWords = words
             people.canReply = false
@@ -405,13 +406,13 @@ extension AppModel {
         guard let id = people.sending, people.outgoing == nil else { return }
         let choice = people.choice, done = phone.keepRunning("Share")
         defer { done() }
-        await peopleWork { turn in
+        await peopleWork { here in
             // A protected number leaves this device only after Face ID or Touch ID, as it is shown or copied only after it.
             if let item = item(id), choice.protects(item,pictures:people.pictureCount,files:people.fileCount) {
-                guard await confirm(item.guardsPictures ? .shareSSN : .sharePIN,nothing:"Nothing was shared."), turn == visit, people.sending == id else { return }
+                guard await confirm(item.guardsPictures ? .shareSSN : .sharePIN,nothing:"Nothing was shared."), holds(here), people.sending == id else { return }
             }
-            let file = try await peopleStep { session,me in try await session.sealShare(id,choice:choice,for:person.id,me:me) }
-            guard turn == visit, people.sending == id else { return }
+            let file = try await peopleStep(here) { session,me in try await session.sealShare(id,choice:choice,for:person.id,me:me) }
+            guard holds(here), people.sending == id else { return }
             let url = try keep(file,named:ShareRules.shareFileName)
             people.outgoing = url
             people.sharingFor = person.name
@@ -434,9 +435,10 @@ extension AppModel {
         let words = people.sharingFor.map { end == .saved ? "Saved a file for \($0)" : "Shared with \($0)" }
         people.outgoing = nil
         erase(file)
+        let turn = visit
         guard end != .closed else { (people.sharingFor,people.ends) = (nil,nil); people.shareTurn += 1; return }
         closePanel { [weak self] in
-            guard let self, self.people.outgoing == nil, self.people.sending != nil else { return }
+            guard let self, turn == self.visit, self.people.outgoing == nil, self.people.sending != nil else { return }
             self.closeShare()
             if let words { self.phone.feel(.done); self.say(words) }
         }
@@ -446,6 +448,8 @@ extension AppModel {
         if file == people.outgoing, let to = people.sharingFor { return PeopleWords.saveShareNote(to) }
         return PeopleWords.saveCardNote
     }
+    // A copy of the Mac begins (SafeCopy). What comes back is called when it has ended: until then quitting waits a moment.
+    func copyBegins() -> @MainActor () -> Void { phone.keepRunning("Save as File") }
     // Cancel, Done, Escape, the 5 minutes, or the item went away.
     func closeShare() { if people.sending != nil { endPeople() } }
 
@@ -540,8 +544,9 @@ extension AppModel {
     // A share: opened with the vault, so a card signed by a key already trusted for that person updates them at once, with the
     // owner's label kept (PersonShare.open). Nothing else: a share never adds its sender to People, and never offers to.
     private func shareArrived(_ file: Data) async {
+        guard let here else { return }
         do {
-            let received = try await peopleStep { session,me in try await session.openShare(file,me:me) }
+            let received = try await peopleStep(here) { session,me in try await session.openShare(file,me:me) }
             endPeople()
             people.received = received
             people.page = .received
@@ -557,19 +562,18 @@ extension AppModel {
         guard people.page == .received, let received = people.received else { return }
         let id = UUID(), done = phone.keepRunning("Add Item")
         defer { done() }
-        await peopleWork { turn in
+        await peopleWork { here in
             var photos: [NewPhoto] = []
             for picture in received.content.pictures {
+                try still(here)             // cleaning takes a while, and after a lock nothing of it is needed
                 if let file = picture.file { photos.append(.file(picture.data,name:file.name,type:file.type)) }
                 else { photos.append(NewPhoto(picture:try await services.pictures.clean(picture.data),side:picture.side)) }
             }
             let ready = photos
-            let list = try await peopleStep { session,_ in try await session.take(received,as:id,adding:ready) }
-            let trash = await session?.trash()
-            guard turn == visit else { return }
+            let list = try await peopleStep(here) { session,_ in try await session.take(received,as:id,adding:ready) }
+            let trash = await here.session.trash()
+            guard holds(here), show(list,trash,readIn:here) else { return }
             endPeople()
-            show(list)
-            if let trash { bin.show(trash) }
             path = [id]
             phone.feel(.done)
             say("Added \(items.first { $0.id == id }?.shownTitle ?? received.item.shownTitle)")

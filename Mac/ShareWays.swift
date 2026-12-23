@@ -2,75 +2,54 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-// The ways out, as large as every other button. Only these: the system's own menu would also offer the
-// photo library. The picture goes out of memory, and TouchSafe writes no file unless somebody asks for one.
+// A picture of an item on its way out: the system's share menu, from memory. TouchSafe writes no file for it unless somebody
+// chooses Save as a File…. Nothing is drawn here. What leaves is an ordinary, unprotected copy, which the question before says.
 struct ShareWays: View {
     @Environment(AppModel.self) private var model
     @Environment(Desk.self) private var desk
     let packet: Packet
     var body: some View {
-        Panel(title:"Share the picture",text:packet.name) {
-            VStack(spacing:10) {
-                ForEach(Handover.ways,id:\.name.rawValue) { way in
-                    if Handover.can(way.name,packet) {
-                        BigButton(way.title,symbol:way.symbol) { model.sharing = nil; Handover.now.send(packet,by:way.name,from:desk.window) }
-                    }
-                }
-                BigButton("Copy",symbol:"doc.on.doc") { model.sharing = nil; desk.copyPicture(packet) }
-                BigButton("Save as a File",symbol:"folder") { model.sharing = nil; desk.saveFile(packet) }
-                BigButton("Cancel",kind:.plain) { model.sharing = nil }
-            }
-        }
+        Color.clear.frame(width:0,height:0).accessibilityHidden(true)
+            .opensMenu { if model.sharing == .sheet(packet) { model.sharing = nil; desk.share(packet) } }          // the menu has the picture now
     }
 }
 
-// Keeps the picture only until the other app has it.
-@MainActor final class Handover: NSObject, NSSharingServiceDelegate {
-    static let now = Handover()
-    static let ways: [(name: NSSharingService.Name,title: String,symbol: String)] = [
-        (.sendViaAirDrop,"AirDrop","dot.radiowaves.left.and.right"),(.composeMessage,"Messages","message"),(.composeEmail,"Mail","envelope")]
-    private var service: NSSharingService?
-    private var finished: (@MainActor () -> Void)?         // for a file: its copy may go only once the other app has it
-    private weak var window: NSWindow?
-    static func can(_ name: NSSharingService.Name,_ packet: Packet) -> Bool { HandOff.can(name,[packet.provider]) }
-    func send(_ packet: Packet,by name: NSSharingService.Name,from window: NSWindow?) {
-        guard let service = NSSharingService(named:name) else { return }
-        service.delegate = self
-        service.subject = packet.name
-        self.service = service; self.window = window
-        HandOff.perform(service,name,[packet.provider])
+// The page that a picture is shared from: another one, something in front of it, or an item or picture that iCloud took away
+// ends it.
+struct SharedPage: Equatable {
+    let path: [UUID], viewing: AppModel.Viewing?, people: PeopleDesk.Page?, pictures: [UUID]?, covered: Bool
+    @MainActor init(_ model: AppModel) {
+        (path,viewing,people) = (model.path,model.viewing,model.people.page)
+        let id = model.viewing?.item ?? model.path.last
+        pictures = model.items.first { $0.id == id }?.photos.map(\.id)          // nil: not in the list anymore, or never was
+        covered = model.settings || model.opensFile || model.form != nil || model.desk.page != nil
     }
-    func drop() { service = nil; let done = finished; finished = nil; done?() }
-    // A file under its own name, from its decrypted copy.
-    func send(_ file: OpenedFile,by name: NSSharingService.Name,from window: NSWindow?,done: @escaping @MainActor () -> Void) {
-        guard let service = NSSharingService(named:name) else { done(); return }
-        drop()
-        service.delegate = self
-        service.subject = file.name
-        self.service = service; self.window = window; finished = done
-        HandOff.perform(service,name,[file.url])
-    }
-    func sharingService(_ service: NSSharingService,didShareItems items: [Any]) { drop() }
-    func sharingService(_ service: NSSharingService,didFailToShareItems items: [Any],error: any Error) { drop() }
-    func sharingService(_ service: NSSharingService,sourceWindowForShareItems items: [Any],sharingContentScope scope: UnsafeMutablePointer<NSSharingService.SharingContentScope>) -> NSWindow? { window }
 }
 
 extension Desk {
-    // Reaches nearby devices and is gone from the clipboard after 30 seconds, like a copied number.
-    func copyPicture(_ packet: Packet) { model.copyPicture(packet.jpeg) }
+    static let saveItem = "Save as a File\u{2026}"
+    // Copy reaches nearby devices and is gone from the clipboard after 30 seconds, like a copied number.
+    func share(_ packet: Packet) {
+        picture = ObjectIdentifier(packet)
+        SendOut.open({ [packet.provider(while:$0,in:QuietPicture())] },of:ObjectIdentifier(packet),named:packet.name,ways:[
+            SendOut.Way(title:"Copy",symbol:"doc.on.doc") { [model] end in model.copyPicture(packet.jpeg); end(.closed) },
+            SendOut.Way(title:Self.saveItem,symbol:"folder") { [weak self] end in self?.saveFile(packet); end(.closed) }],in:self) { _ in }
+    }
+    // Nobody is given it anymore who has not been chosen yet. A sending that has begun goes on.
+    func pictureLeft() {
+        guard let key = picture else { return }
+        picture = nil
+        SendOut.drop(key) {}
+    }
     func saveFile(_ packet: Packet) {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.jpeg]
-        panel.nameFieldStringValue = packet.name+".jpg"
-        panel.message = "The file is not locked. Anyone who can open it sees the picture."
-        openPanel = panel
-        panel.begin { [weak self] answer in
-            MainActor.assumeIsolated {
-                self?.openPanel = nil
-                guard answer == .OK, let place = panel.url else { return }
-                do { try packet.jpeg.write(to:place,options:.atomic); self?.model.say("Saved as a file") }
-                catch { self?.model.notice = Notice(title:"The file was not saved",text:error.localizedDescription) }
-            }
+        ask {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.jpeg]
+            panel.nameFieldStringValue = packet.name+".jpg"
+            panel.message = "The file is not locked. Anyone who can open it sees the picture."
+            return panel
+        } answered: { [weak self] place in
+            if let place { self?.copy({ [jpeg = packet.jpeg] in jpeg },to:place) }
         }
     }
 }

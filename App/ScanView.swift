@@ -1,6 +1,4 @@
-import PhotosUI
 import SwiftUI
-import UniformTypeIdentifiers
 
 // The camera asks for one side after the other. The words stand on solid ground above the
 // picture and never over it, and everything that is touched is as large as a thumb.
@@ -8,8 +6,8 @@ struct ScanView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var size
     let form: CardForm, scan: Scan
-    @State private var chosen: PhotosPickerItem?
-    @State private var choosing = false
+    @State private var library = SystemPanel()
+    @State private var files = SystemPanel()
     @State private var told = ""
     @ScaledMetric(relativeTo:.largeTitle) private var headline: CGFloat = Device.isPad ? 50 : 40
     @ScaledMetric(relativeTo:.title2) private var help: CGFloat = Device.isPad ? 28 : 22
@@ -24,15 +22,11 @@ struct ScanView: View {
         .fullScreenCover(isPresented:Binding(get:{ form.cutting != nil },set:{ if !$0 { form.cutting = nil } })) { CutView(form:form).tint(Theme.accent) }
         .onChange(of:form.cutting == nil) { _,closed in if closed { model.cutEnded(form) } }
         .onChange(of:scan.uncut != nil,initial:true) { _,found in if found { model.cutScan(form) } }
-        .fileImporter(isPresented:$choosing,allowedContentTypes:[.image]) { answer in
+        .choosesFile($files,[.image]) { answer in
             guard case .success(let file) = answer else { return }
             load { try Incoming.file(file) }
         }
-        .onChange(of:chosen) { _,item in
-            guard let item = item else { return }
-            chosen = nil
-            load { try await Incoming.library(item) }
-        }
+        .choosesPhoto($library) { item in load { try await Incoming.library(item) } }
         // The moment itself: a light touch, and the word for it.
         .sensoryFeedback(.impact(weight:.medium),trigger:scan.taken) { old,new in new > old }
         .sensoryFeedback(.selection,trigger:scan.title)
@@ -43,7 +37,7 @@ struct ScanView: View {
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
     private func load(_ read: @escaping @Sendable () async throws -> Data) {
-        Task { do { await model.chosen(try await read(),form,scan) } catch { form.problem = error.localizedDescription } }
+        Task { await model.bring(into:form,scan,read) }
     }
     // One after the other and never the same twice, or VoiceOver would talk without end.
     private var spoken: String { title+". "+line }
@@ -127,9 +121,9 @@ struct ScanView: View {
                 if trouble == .refused { HugeButton("Open Settings",symbol:"gear") { model.openSettings() } }
                 if trouble == .stopped { HugeButton("Try Again",symbol:"arrow.counterclockwise") { scan.again() } }
                 row {
-                    PhotosPicker(selection:$chosen,matching:.images) { BigLabel("Photos",symbol:"photo.on.rectangle",tight:.word).frame(minHeight:Self.tall-20) }
+                    Button { library.show(model) } label: { BigLabel("Photos",symbol:"photo.on.rectangle",tight:.word).frame(minHeight:Self.tall-20) }
                         .buttonStyle(BigStyle(kind:.plain)).accessibilityLabel("Choose from Photos")
-                    HugeButton("File",symbol:"folder",kind:.plain,tight:.word) { choosing = true }.accessibilityLabel("Choose a File")
+                    HugeButton("File",symbol:"folder",kind:.plain,tight:.word) { files.show(model) }.accessibilityLabel("Choose a File")
                 }
                 row { leave; skip }
             default:

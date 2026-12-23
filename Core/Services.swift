@@ -115,6 +115,7 @@ protocol VaultSession: Sendable {
     func connect(_ secret: CloudSecret) async throws -> [Item]
     func useThisAccount() async throws -> [Item]                    // after a change of the Apple Account
     func startedOver(_ secret: CloudSecret) async throws -> [Item]  // after a Start Over
+    func oldItems(_ key: OldKey,without: Bool,while pass: StepPass) async throws -> OldItems      // Get My Items, see OldItems.swift
     func changeKey(_ secret: CloudSecret) async throws               // Change Recovery Key
     func disconnect() async throws
     func sync() async -> [Item]

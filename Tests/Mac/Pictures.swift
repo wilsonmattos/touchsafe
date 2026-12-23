@@ -48,7 +48,6 @@ import AppKit
         Screen(name:"picture",scenario:.mixed) { o in o.model.view(first(o).photos[0].id,of:first(o).id) },
         Screen(name:"share",scenario:.mixed) { o in o.model.path = [first(o).id]; o.model.sharing = .which(first(o).id) },
         Screen(name:"share-word",scenario:.mixed) { o in o.model.sharing = .tell(item:first(o).id,photo:first(o).photos[0].id) },
-        Screen(name:"share-ways",scenario:.mixed) { o in if let jpeg = try? await o.model.photo(first(o).photos[0].id), let packet = Packet(jpeg,name:"Card front") { o.model.sharing = .sheet(packet) } },
         Screen(name:"people",scenario:.full) { o in await o.model.showPeople(.people) },
         Screen(name:"people-code",scenario:.full) { o in await o.model.showPeople(.myCode); await o.until("the code") { o.model.people.card != nil } },
         Screen(name:"people-card",scenario:.full) { o in await o.model.showPeople(.cardWords); await o.until("the words") { !o.model.people.checkWords.isEmpty } },

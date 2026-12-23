@@ -4,7 +4,7 @@ import Foundation
 
 // iCloud as a folder in the scratch home, with every way in which the real one is late or wrong. The rules are proven in
 // CombineTests and in the random runs. Here it is about carrying the files, with the code of the app.
-private final class Sky: @unchecked Sendable {
+final class Sky: @unchecked Sendable {
     let url: URL
     private let lock = NSLock()
     var account: Data? = Data("home".utf8)
@@ -50,12 +50,12 @@ private final class Sky: @unchecked Sendable {
     }
     private func who() -> Data? { looks?(); return account }
 }
-private final class Switch: @unchecked Sendable { var on = false }
-private final class Questions: @unchecked Sendable {        // what Face ID was asked, and what it says no to
+final class Switch: @unchecked Sendable { var on = false }
+final class Questions: @unchecked Sendable {        // what Face ID was asked, and what it says no to
     var asked: [String] = [], refused: Set<Ask> = []
     var around: (@Sendable () async -> Void)?               // what the sheet of the question does to the app, see sheet(_:_:late:)
 }
-private final class Chain: @unchecked Sendable {       // iCloud Keychain, the same for all devices
+final class Chain: @unchecked Sendable {       // iCloud Keychain, the same for all devices
     var all: [CloudKeys.Shared] = []
     var sharing: (() -> Void)?              // what happens on the device while a key is put in, see T-475
     var refuses = false                     // nothing can be removed, see T-479
@@ -69,7 +69,7 @@ private final class Chain: @unchecked Sendable {       // iCloud Keychain, the s
         let removed = self.all.count; self.all = []; return (removed,0)
     }) }
 }
-private final class Faces: @unchecked Sendable {
+final class Faces: @unchecked Sendable {
     var now = Data("one".utf8), record: FaceRecord?, clock: TimeInterval = 1000
     var looks: (() -> Void)?        // what happens while the faces are looked at, see T-657
     var unreadable = false          // the Keychain gives no answer about the record, see T-476
@@ -83,7 +83,7 @@ private final class Faces: @unchecked Sendable {
     }
 }
 // One device with a real vault folder
-private final class Gear: @unchecked Sendable {
+final class Gear: @unchecked Sendable {
     let device: DemoDevice, box: CloudBox, faces = Faces()
     let service: DeviceVaultService
     let pins = DemoPinStore()               // the Access PIN, with a chip in memory
@@ -808,9 +808,10 @@ enum CloudTests { @MainActor static func run() async {
         DemoFaceSheet.pace = 0.2; defer { DemoFaceSheet.pace = 1 }     // the order counts here, T-502 plays the time as on a device
         for (name,steps) in orders {
             let gear = try Gear(try Sky()), model = try await keyPage(gear), key = await model.backupPassword()
-            play(steps,gear,model); await model.showRecoveryKey()
-            try expect(key != nil && model.desk.key == key && !model.showsCover,"\(name): not shown after the yes: \(model.banner?.text ?? "no words")")
-            try await Task.sleep(for:.seconds(name == "after" ? 0.8 : 0.1))
+            let played = play(steps,gear,model); await model.showRecoveryKey()
+            // A sheet that comes only after the answer covers the app for a moment, and no other does.
+            try expect(key != nil && model.desk.key == key && (!model.showsCover || name == "after" && played.left > 0),"\(name): not shown after the yes: \(model.banner?.text ?? "no words")")
+            try await until("\(name): the rest of the sheet") { played.left == 0 }
             try expect(model.desk.key == key && !model.showsCover && model.desk.page == .password,"\(name): the key went away")
         }
     }
@@ -935,7 +936,8 @@ enum CloudTests { @MainActor static func run() async {
         await page.startCloud(); try expect(page.desk.page == nil && page.desk.problem == nil && chain.all.count == 1,"it made a password of its own"); try await until("the card") { page.items.map(\.title) == ["Alder"] }
         // Without the Keychain the page goes on to the password. Nothing was made and nothing was turned on.
         await typed.startCloud(); try expect(typed.desk.page == .connect && typed.desk.problem == nil && !typed.desk.status.on,"it did something without the password")
-        for await each in typed.searchCloud() { try expect(each == .needsPassword(2),"\(each)"); break }
+        // The card is there before that device has written its own file.
+        for await each in typed.searchCloud() where each != .needsPassword(1) { try expect(each == .needsPassword(2),"\(each)"); break }
         await typed.connect(password:secret.password); try await until("the card there") { typed.items.map(\.title) == ["Alder"] }
         let files = sky.names().filter { CloudName.device(in:$0) != nil }; try expect(files.count == 3,"\(files.count) devices")
         // Only the password is there, and the files are late.
@@ -1370,7 +1372,7 @@ enum CloudTests { @MainActor static func run() async {
         sky.late = late; let before = try files(sky)
         _ = try await old[0].visit.save(demoCard("Dogwood"),adding:[]); await old[0].sync()
         var status = await old[0].visit.cloud(); var after = try files(sky)
-        try expect(status.problem == CloudWords.waits && status.unsent && !status.leftBehind && after == before && sky.asked.contains(own),"\(status)")
+        try expect(status.problem == CloudWords.asideWaits && status.unsent && !status.leftBehind && after == before && sky.asked.contains(own),"\(status)")
         sky.late = []; await old[0].sync(); status = await old[0].visit.cloud(); after = try files(sky)
         try expect(status.leftBehind && after == before,"\(status)")
     }
@@ -1474,6 +1476,9 @@ enum CloudTests { @MainActor static func run() async {
         let (sky2,all2) = try await pair(), two = all2[0], late = try CloudFile.new(), made2 = try await two.box.newKey()
         let url2 = sky2.url.appendingPathComponent(CloudName.keyNote(secret.salt)), second = try CloudFile.seal(.object(["next":.data(late.salt)]),secret)
         two.box.beforeNote = { at in try? second.write(to:at) }
+        // Its own file is there too, sealed with that key. A note alone does not count, see T-703.
+        var other = VaultBody(device:UUID()); other.seen[other.device] = 1
+        try CloudFile.seal(News(body:other).json,late).write(to:sky2.url.appendingPathComponent(CloudName.device(other.device)))
         try await two.visit.changeKey(made2); await two.sync(); two.box.beforeNote = nil
         try expect(try Data(contentsOf:url2) == second,"a note that landed between the look and the write was replaced")
         let asks = await two.visit.cloud().keyChanged

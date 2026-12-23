@@ -13,7 +13,7 @@ Compiles everything in `Core/` with the tests in `Tests/` into one program and r
 - Every test name starts with a number, such as `T-65`. `bash test.sh T-65` runs only the tests with that number and fails when there are none.
 - The program runs in a scratch home folder of its own. Settings are kept in memory. No test reaches the real home folder, Keychain, iCloud, clipboard or network, and two tests (`T-16`) check exactly that, down to the bytes of the test program.
 - Some tests end the program in the middle of a save on purpose and start it again, to prove that a crash leaves the last saved vault readable.
-- A test that hangs fails after 15 minutes instead of waiting for good.
+- A test that hangs is named and fails after 5 minutes, and a whole run after 35, instead of waiting for good.
 - **`T-24` needs a Mac with a Secure Enclave and an unlocked screen.** It makes a key in the security chip and checks that it needs a person. On a Mac without one, the first `T-24` test fails with "this Mac has no Secure Enclave, so this cannot be checked here". So does a virtual Mac whose Secure Enclave makes keys but which has no enrolled faces or fingers: macOS refuses the key there with LocalAuthentication code -1000 before anybody could be asked. On a real Mac that answer, like any other, fails the test. While the screen is locked, macOS refuses the key and the test says so. Neither is a pass: nothing was checked.
 - Reading pictures uses the Mac's own text recognizer. On a very busy Mac the first reading can take a while.
 
@@ -23,7 +23,7 @@ Checks what nobody should have to remember. `bash check.sh <word>...` runs only 
 
 | Word | Checks |
 | --- | --- |
-| `layers` | No file in `Core/` imports a screen framework, no screen reaches the vault, Keychain, iCloud or Face ID except through `AppModel`, and no Mac screen opens a window of its own |
+| `layers` | No file in `Core/` imports a screen framework, no screen reaches the vault, Keychain, iCloud or Face ID except through `AppModel`, no screen opens a panel for choosing or saving a file on its own, and no Mac screen opens a window of its own |
 | `names` | No file names another app's iCloud container, Keychain names or file headers |
 | `packages` | No third-party package but Sparkle 2.11.0, pinned by its checksum in `Design/updates.sh`, used only in `Mac/Updates.swift` inside `#if UPDATER` and built in only by the signed build of `Mac/archive.sh`. Only frameworks that come with the system otherwise |
 | `network` | No way to the network in the app's code, and no exception for it in its settings. The one exception is the update check of a released Mac app: only this project's signed list of updates on GitHub, with Sparkle's system profile off and only signed updates allowed |
@@ -31,7 +31,7 @@ Checks what nobody should have to remember. `bash check.sh <word>...` runs only 
 | `red` | No red in the app, and every color of the theme measured |
 | `dashes` | No em dash in any file |
 | `private` | No home folder path or co-author line in any file. In any commit message, whoever wrote it: no home folder path, no line that names what generated the change, and no co-author line that names a tool or a bot. A co-author line may name a person, as GitHub adds to a squash merge or when a reviewer's suggestion is applied. With the maintainer's own word list in `.git/info/private-words`, none of its words in any file, file name or commit message of the maintainer either; without that list this part is skipped and the output says so. A line of that list that is not a valid pattern fails the check |
-| `library` | No way into the photo library, and no picture taken in as a file |
+| `library` | No way into the photo library but Save Image in the system's share sheet, which may only add to it, and no picture taken in as a file |
 | `reasons` | Apple's privacy manifest explains every listed system call that the app uses, and nothing more |
 | `version` | One version, set in the project, and one build number from `number.sh` for the iPhone, iPad and Mac apps |
 | `number` | Build numbers: the day and a serial from 01, shared by the apps of one commit, always rising, at most 99 a day |
@@ -43,7 +43,7 @@ Checks what nobody should have to remember. `bash check.sh <word>...` runs only 
 
 ### The Mac app: `bash Mac/test.sh`
 
-Builds the Mac app with its tests and runs its window off the screen with invented cards: the keys and pills, dropping pictures, the menus, locking when the Mac sleeps, its screen locks or the window goes, the marks on a copy, the update settings and menu line with a stand-in updater, sending and saving a card or a share with stand-ins for AirDrop, Messages, Mail and the save panel, and that every screen opens. No vault, Keychain, iCloud or clipboard of this Mac is touched. `bash Mac/test.sh T-162` runs only one number. `bash Mac/test.sh pictures <folder>` draws every screen, light and dark, into a folder.
+Builds the Mac app with its tests and runs its window off the screen with invented cards: the keys and pills, dropping pictures, the menus, locking when the Mac sleeps, its screen locks or the window goes, the marks on a copy, the update settings and menu line with a stand-in updater, sharing a card, a share, a picture and a file with stand-ins for the system's share menu and the save panel, and that every screen opens. No vault, Keychain, iCloud or clipboard of this Mac is touched. `bash Mac/test.sh T-162` runs only one number. `bash Mac/test.sh pictures <folder>` draws every screen, light and dark, into a folder.
 
 ### The iPhone and iPad app: `bash iOS/sim.sh`
 
@@ -55,6 +55,10 @@ Runs the app with invented cards in the simulators called **iPhone Air** and **i
 - `bash iOS/sim.sh stop` stops the simulators that `sim.sh` started, and no others.
 
 A picture proves nothing until somebody has looked at it.
+
+### The Recovery Key at random: `bash test.sh T-715`
+
+Plays random histories of several devices that change the Recovery Key, start over, turn iCloud off, are lost, and end in the middle of a step, with an iCloud that brings files late and in any order. In the end every device must be on one key that was never replaced, with every item and picture. The usual run plays a few chosen ones; `SEEDS=1-500 bash test.sh T-715` plays more of them, about a second each. What it cannot see is at the top of `Tests/KeySimulation.swift`.
 
 ### Several devices at random: `bash random.sh`
 
@@ -91,7 +95,7 @@ No simulator or virtual Mac has these. Check them on a signed build before a rel
 **Copying and sharing**
 
 9. Copy a number, and the Recovery Key from Settings, on the iPhone and paste it on a nearby Mac within 20 seconds, then the other way round. After 30 seconds nothing is left to paste on the device that copied. **Show Recovery Key**, its **Copy** and **Export** each ask Face ID or Touch ID first, every time; cancel once and nothing is shown, copied or exported. On an iPhone with the Dynamic Island, after **Show Recovery Key**, after **Change Recovery Key** and its **Copy**, and after touching the PIN of a card or the number of an invented Social Security card: the key or the number is in view as soon as Face ID's sheet is gone, the copied key pastes on a nearby Mac, and the words say "Copied". The logic tests (`T-500` to `T-507`) play the sheet in each order a device may use, the app back up to seconds after the answer; only a real device shows the order it uses.
-10. Share a picture to Messages and to Mail. In the share sheet choose **Copy** and paste on the Mac, then try again after 30 seconds.
+10. Share a picture to Messages and to Mail. In the share sheet choose **Copy** and paste on the Mac, then try again after 30 seconds. Choose **Save Image**: iOS asks once whether TouchSafe may add to your photos, the picture is in Photos, and TouchSafe goes on. Try it with a no as well, and with a shared album.
 11. Look for TouchSafe in Apple's Passwords app on the iPhone and the Mac. The Recovery Key is not readable there. Its Keychain item is called TouchSafe recovery key.
 
 **Several devices**
@@ -153,16 +157,20 @@ Use invented items only. The logic tests (`T-637` to `T-640`, and `T-641` on the
 
 **Cards and shares in 1.6.3**
 
-Use invented items only. Both devices need 1.6.3 or newer: an older version refuses a share that opens for 24 hours, and says it was changed. The logic tests (`T-642` to `T-645`, and `T-646` to `T-649` on the Mac) use stand-ins for the save panel, AirDrop, Messages and Mail.
+Use invented items only. Both devices need 1.6.3 or newer: an older version refuses a share that opens for 24 hours, and says it was changed. The logic tests (`T-642` to `T-645`, and `T-646` to `T-649` on the Mac) use stand-ins for the save panel and the system's share menu.
 
 39. Share an item, leave the file alone for more than 10 minutes, then open it on the other person's device within 24 hours. It opens on Shared With You.
 40. Send a card from a Mac to an iPhone by Messages. In Messages, touch and hold the file, tap **More**, choose **Save to Files**, then tap the file in the Files app. TouchSafe opens the card. Do the same with a share, and both again on an iPad.
-41. On the Mac, choose **Save as File…** in all three places: **Send My Card**, **Send Your Card Back**, and **Share via TouchSafe** on an item's page. Each time, pick a folder and choose **Save**. The file is there, stays there, and opens in TouchSafe on the other person's device. After a saved share TouchSafe says "Saved a file for" and the name, never "Shared with". After **Send Your Card Back**, on the iPhone, the iPad and the Mac, the page says that the card is on its way only once it was sent, never before, after a Cancel or after a save. On an iPhone and an iPad, choose **Save to Files** in the share sheet for the same three: TouchSafe says that the file is saved, never "Shared with" or "on its way".
+41. On the Mac, choose **Save as File…** in the share menu in all three places: **Send My Card**, **Send Your Card Back**, and **Share via TouchSafe** on an item's page. Each time, pick a folder and choose **Save**. The file is there, stays there, and opens in TouchSafe on the other person's device. After a saved share TouchSafe says "Saved a file for" and the name, never "Shared with". After **Send Your Card Back**, on the iPhone, the iPad and the Mac, the page says that the card is on its way only once it was sent, never before, after a Cancel or after a save. On an iPhone and an iPad, choose **Save to Files** in the share sheet for the same three: TouchSafe says that the file is saved, never "Shared with" or "on its way".
 42. Save a card again to the same folder under the same name. The Mac asks whether to replace it. Replace it once, and check that the new file opens.
 43. With the save panel open, click another app and wait a few seconds, then come back. The panel and the page under it are still there, and **Save** still writes the file.
 44. With the save panel open, lock the screen (Control-Command-Q), then unlock. The panel is gone and nothing was saved. Repeat with putting the Mac to sleep, and with leaving the panel open for more than 5 minutes.
-45. On an iPhone, an iPad and a Mac, open **Send My Card** and send nothing for more than 5 minutes. On the iPhone and iPad the share sheet closes; on the Mac the buttons go. The page stays, and **Send Again** offers a new file, which opens on the other device.
-46. On the Mac, choose **AirDrop**, **Messages** and **Mail** once each for a card and a share. Each opens over the TouchSafe window with the one file.
+45. On an iPhone, an iPad and a Mac, open **Send My Card** and send nothing for more than 5 minutes. On the iPhone and iPad the share sheet closes; on the Mac the share menu closes and **Choose How to Send** goes. The page stays, and **Send Again** offers a new file, which opens on the other device.
+46. On the Mac, the system's share menu opens by itself in all three places: **Send My Card**, **Send Your Card Back** and **Share via TouchSafe**. It opens inside the TouchSafe window, above its bottom buttons, also after going to another page and back. Close it with Escape: the page stays, and **Choose How to Send** opens it again. Choose **AirDrop**, **Messages** and **Mail** once each for a card and a share. Each opens over the TouchSafe window with the one file, and the page says that it was sent only once it was.
+46a. On the Mac, share an invented picture. The menu has the system's ways, one **Copy** and **Save as a File…**. Choose **Add to Photos**, **Notes**, **Mail** and **AirDrop** once each: the picture arrives. Before you choose, the menu shows TouchSafe's sign and **Picture from TouchSafe**, never the picture. What arrives has its own name, such as "Card front". Then share a file of an item, and wait with an open mail window for a minute: the attachment is still there when you send it.
+46b. With the menu open, lock the screen (Control-Command-Q) and unlock: the menu is gone, and nothing was sent. Open it again and leave it alone for more than 5 minutes: it closes by itself, and three minutes later TouchSafe is locked.
+46c. On the Mac, begin **Take Photo** with a nearby iPhone, lock the Mac before you take the picture, unlock, and take it: nothing comes in. When you open the File menu after the unlock and take it then, it still comes in. That is a known limit.
+46d. In the menu for a picture, and then in the menu for a file of an item, look for a **Copy** that is not ours: a file must have none, and a picture exactly one. If there is a second one, or one for a file, choose it, wait 30 seconds and paste in another app: what still pastes stays on the clipboard for good, and the system's Copy does not go through TouchSafe. Write down which macOS it was.
 
 **The window of the Mac app**
 
@@ -170,8 +178,11 @@ Use invented items only. Both devices need 1.6.3 or newer: an older version refu
 
 **Start Over in iCloud**
 
-Use invented items and an Apple Account whose TouchSafe files in iCloud you do not need. The logic tests (`T-653` to `T-655`, `T-658` and `T-659`) play every failure with a folder in place of iCloud.
+Use invented items and an Apple Account whose TouchSafe files in iCloud you do not need. The logic tests (`T-653` to `T-655`, `T-658`, `T-659` and `T-700` to `T-715`) play every failure with a folder in place of iCloud.
 
 48. On a device that is not connected and does not have the Recovery Key, choose **Start Over in iCloud**, confirm, and lock the device right away. Open TouchSafe again. Either **Settings → Recovery Key** says **Not saved yet** and shows the new key after Face ID or Touch ID, or iCloud is still off, no folder named `Set Aside` from this time is left, and the devices with the old key go on syncing. A folder named `Not Put Back` holds what could not go back to its place; it stops no device, and nothing is erased. Choose **Start Over in iCloud** again: it finishes, and the other devices then ask for the new key.
+49. With three devices, change the Recovery Key on one, then turn iCloud off on it, choose **Start Over in iCloud** where it is offered, or sign a fourth device in to the same Apple Account while the first one starts over. The new device never connects with the first key by itself, and typed, that key is refused as replaced by a newer one.
+50. Start over on one of two real devices while the other one is offline. Bring it back online and write down the order in which the changes arrive: the files leaving the top, the folder `Set Aside`, the notes, the new file. The device stops and asks for the new key in every order.
+51. On a Mac and on an iPhone that have just signed in to iCloud, write down three times: when iCloud's list is complete, when it names the first file, and when that file is in the folder. An empty list must not be complete for more than ten seconds before the first file is named.
 
 If a check fails, keep the error text, the device, its system version and the version of TouchSafe from Settings. Never share a screenshot that shows a real card or document.

@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 // The pictures of the form as tiles. Each tile says which side it shows, and the whole tile is the
@@ -9,8 +8,7 @@ struct FormPictures: View {
     @Environment(\.dynamicTypeSize) private var size
     let form: CardForm
     @Binding var picked: UUID?                  // the tile whose choices are open
-    @Binding var chosen: PhotosPickerItem?
-    let file: () -> Void, paste: ([NSItemProvider]) -> Void, quiet: () -> Void       // quiet: the keyboard goes away
+    let photo: () -> Void, file: () -> Void, paste: ([NSItemProvider]) -> Void, quiet: () -> Void       // quiet: the keyboard goes away
     @State private var adding = false
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
@@ -73,7 +71,7 @@ struct FormPictures: View {
             }
             let layout = size >= .xxLarge ? AnyLayout(VStackLayout(spacing:10)) : AnyLayout(HStackLayout(spacing:8))
             layout {
-                PhotosPicker(selection:$chosen,matching:.images) { SourceLabel("Photos","photo.on.rectangle") }
+                Button(action:photo) { SourceLabel("Photos","photo.on.rectangle") }
                     .buttonStyle(BigStyle(kind:.plain)).accessibilityLabel("Choose from Photos")
                 Button(action:file) { SourceLabel("Files","folder") }
                     .buttonStyle(BigStyle(kind:.plain)).accessibilityLabel("Choose from Files")

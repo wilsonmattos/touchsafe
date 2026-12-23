@@ -393,6 +393,7 @@ struct PictureEdit: Equatable, Sendable {
     fileprivate(set) var saving = false
     fileprivate(set) var reading = false        // a picture is on its way into the form
     fileprivate var coming = 0                  // and so many from the camera wait for it
+    fileprivate var loading = 0                 // and so many are still being read: from Photos, Files, the clipboard or a drop
     var problem: String?
 
     // What was read from the pictures. A value stays marked until the person has compared it or changed it.
@@ -513,7 +514,16 @@ struct PictureEdit: Equatable, Sendable {
         looks = [:]; waitsToSave = false; checking = nil; asksNext = false
     }
     var busy: Bool { saving || reading || coming > 0 }
-    var hasWork: Bool { item != start || shots != startShots || cutting != nil || reading || coming > 0 }
+    var hasWork: Bool { item != start || shots != startShots || cutting != nil || reading || coming > 0 || loading > 0 }
+    // At a lock: what has not arrived yet is dropped, whatever it still waits for. The form says so after the unlock, and what is
+    // in it stays. Not when only a cut was under way: the cutting screen is still there, with its picture. true: something was dropped.
+    static let dropped = "A picture or file did not arrive, because TouchSafe locked. Please add it again."
+    fileprivate func dropComing() -> Bool {
+        let lost = loading > 0 || coming > 0 || reading && cutting == nil
+        (loading,coming,reading) = (0,0,false)
+        if lost { problem = Self.dropped }
+        return lost
+    }
     var isAmex: Bool { item.kind == .card && CardWords.isAmex(item[.number]) }
     // What was typed stays in view, also when the number turns out to be of another kind.
     var showsSecondCode: Bool { isAmex || wantsSecondCode || !item[.code2].isEmpty }
@@ -581,6 +591,32 @@ struct Banner: Equatable, Sendable {
     let text: String
 }
 
+// One opening of the vault, from the unlock to the lock, and the session of it. A step that waits takes it before the wait and
+// works with its session. What it read is shown only while the same opening goes on, see AppModel.show and still.
+struct Here: Sendable {
+    let session: any VaultSession
+    fileprivate let visit: Int
+}
+// What puts something into the Trash of the screens. Only AppModel.show has it, so nothing gets there without naming its visit.
+struct ShowKey { fileprivate init() {} }
+
+// One panel of the system: for choosing or saving a picture or a file, or for handing one over. It is not the app's own, so it
+// can answer after a lock, even in the next opening. Every answer comes in through `answer`, which uses it only in the opening
+// the panel was asked for in. Later ones read, write, open and close nothing. A page of SwiftUI keeps one (App/SystemPanels.swift).
+struct SystemPanel {
+    var open = false
+    private(set) var number = 0     // goes up with every opening, so that each is one of its own
+    private var visit: Int?         // the number alone: a panel can stay for good, and must not keep the opened vault with it
+    init() {}
+    @MainActor init(_ model: AppModel) { show(model) }
+    @MainActor mutating func show(_ model: AppModel) { visit = model.isOpen ? model.visit : nil; open = visit != nil; if open { number += 1 } }
+    @MainActor @discardableResult func answer(_ model: AppModel,_ use: () -> Void) -> Bool {
+        guard let visit, model.isOpen, model.visit == visit else { return false }
+        use()
+        return true
+    }
+}
+
 // What the screens show and do. Every wait here can be crossed by a lock, so
 // each one remembers its visit and drops what arrives for an older one.
 @MainActor @Observable final class AppModel {
@@ -632,11 +668,32 @@ struct Banner: Equatable, Sendable {
     @ObservationIgnored private var policy = LockPolicy()
     @ObservationIgnored private(set) var session: (any VaultSession)?
     @ObservationIgnored private(set) var visit = 0          // goes up at every lock
+    // The opening that goes on now. nil while locked.
+    var here: Here? { session.map { Here(session:$0,visit:visit) } }
+    func holds(_ here: Here) -> Bool { session != nil && here.visit == visit }
+    // For a step that waited: goes on only in the opening it began in. What it saved by then stays saved.
+    func still(_ here: Here) throws { if !holds(here) { throw LockProblem.canceled } }
+    // A wait that changes nothing: for Face ID or Touch ID, or for iCloud. A lock cancels it, so that the opened vault, and what
+    // the step holds in the clear, goes with the lock and not when somebody answers. What changes something is never in here.
+    @ObservationIgnored private var waits: [UUID:@Sendable () -> Void] = [:]
+    func untilLock<T: Sendable>(_ wait: @escaping @Sendable () async throws -> T) async throws -> T {
+        let id = UUID(), task = Task { try await wait() }
+        waits[id] = { task.cancel() }
+        defer { waits[id] = nil }
+        return try await task.value
+    }
+    // Face ID or Touch ID, for a step while the vault is open.
+    func ask(_ reason: Ask) async throws {
+        let vault = services.vault
+        try await untilLock { try await vault.confirm(reason.text) }
+    }
+    @ObservationIgnored private(set) var entered = Date.distantPast      // when Face ID, Touch ID or a key last opened it. That is use, too
     @ObservationIgnored fileprivate(set) var lists = 0      // goes up with every list that is shown
     @ObservationIgnored private var asksAtStart = false     // the app came to the front before start() ran
     @ObservationIgnored private var gate: (any VaultGate)?  // the vault is open behind it, after the enrolled faces changed
     @ObservationIgnored private var copies = 0
     @ObservationIgnored private(set) var stepPass = StepPass()     // of the page of Settings in front now, see StepPass
+    @ObservationIgnored var menuOpen = false                // the Mac's share menu is open, see Mac/SendOut.swift
     @ObservationIgnored var asking = 0                      // Face ID or Touch ID questions of confirm still open, see stepRuns
     // A file another app handed over is read within this many seconds, or given up: an iCloud Drive file that cannot
     // download never ends its read. Tests set a shorter wait and a read of their own. See receive.
@@ -648,6 +705,7 @@ struct Banner: Equatable, Sendable {
     // Told before a share or a card on its way out is erased here, whatever the reason. The Mac closes a save panel that is
     // still open for it (Mac/SaveFile.swift), so a late answer saves nothing.
     @ObservationIgnored var fileErased: @MainActor (URL) -> Void = { _ in }
+    @ObservationIgnored var locked: @MainActor () -> Void = {}      // at every lock, whatever its reason. The Mac forgets the search and more, see Desk.locked
 
     init(_ services: Services,phone: PhoneActions = PhoneActions()) {
         self.services = services
@@ -677,6 +735,8 @@ struct Banner: Equatable, Sendable {
     func start() async {
         guard phase == .starting else { return }
         eraseCopies()                   // also after the app was ended in the middle
+        if Remembered.copyRuns { (Remembered.copyCut,Remembered.copyRuns) = (true,false) }
+        Remembered.eraseCopyFolders()
         phase = closed
         if asksAtStart { asksAtStart = false; await unlock() }
     }
@@ -732,7 +792,7 @@ struct Banner: Equatable, Sendable {
     }
     func touched() { policy.touched(now()) }
     // Every few seconds while in front. A step at work is use, never idleness.
-    func tick() { if !covered { if stepRuns { touched() }; follow(policy.check(now(),isOpen:isOpen)); watchCloud(); tickPin(); if !people.inbox.isEmpty { Task { await takeIncoming() } } } }
+    func tick() { if !covered { if stepRuns { touched() }; follow(policy.check(now(),isOpen:isOpen || asksBackupPassword)); watchCloud(); tickPin(); if !people.inbox.isEmpty { Task { await takeIncoming() } } } }
     private func follow(_ step: LockPolicy.Step) {
         switch step {
         case .nothing: break
@@ -780,7 +840,7 @@ struct Banner: Equatable, Sendable {
             let opened = try await services.vault.open((first ? Ask.setUp : Ask.open).text)
             await use(opened,turn,made:made)
         } catch let changed as FaceChanged {
-            if turn == visit { gate = changed.gate; phase = .locked(.newFace); await refreshPin() }
+            if turn == visit { behind(changed); await refreshPin() }
         } catch {
             guard turn == visit else { return }
             let problem = error as? LockProblem ?? .notNow
@@ -793,12 +853,16 @@ struct Banner: Equatable, Sendable {
         guard turn == visit else { return }
         eraseCopies()               // and what arrived late, after the lock
         session = opened
-        show(list)
-        bin.show(trash)
+        guard let here, show(list,trash,readIn:here) else { return }
         phase = .open
+        entered = now()
         settleOpening()         // in the same update as the unlock: the list never shows before the page of a file that is coming
         pin.opened()
         policy.touched(now())
+        if Remembered.copyCut, !opensFile {
+            Remembered.copyCut = false          // only now: the app can end again before anybody has unlocked it
+            notice = Notice(title:"Your last file may not be saved",text:"TouchSafe closed while it was saving a file for you. Look for the file, and save it again if it is not there.")
+        }
         if made { Remembered.removedHere = false; offerPin() }      // once, when the vault is made, and before iCloud is offered
         beginCloud()
         adoptShareKeys()
@@ -815,7 +879,7 @@ struct Banner: Equatable, Sendable {
             if turn == visit { gate = nil }
             await use(opened,turn)
         } catch let changed as FaceChanged {
-            if turn == visit { gate = changed.gate; pin.entry = false; phase = .locked(.newFace) }
+            if turn == visit { pin.entry = false; behind(changed) }
         } catch LockProblem.newFaceWaits(let minutes) {
             if turn == visit { pin.entry = false; phase = .locked(.newFaceWaits(minutes)) }
         } catch {
@@ -825,6 +889,8 @@ struct Banner: Equatable, Sendable {
             phone.feel(.warning)
         }
     }
+    // The vault is open behind the door, and waits for the Recovery Key. Not for longer than three minutes without use, as when it is open.
+    private func behind(_ changed: FaceChanged) { gate = changed.gate; phase = .locked(.newFace); entered = now(); policy.touched(now()) }
     var asksBackupPassword: Bool { phase == .locked(.newFace) && gate != nil }
     // The Recovery Key, once, after the enrolled faces changed. A wrong one can be repeated.
     func prove(_ password: String) async throws {
@@ -851,7 +917,7 @@ struct Banner: Equatable, Sendable {
             gate = nil
             path = []
             if form?.isNew == false { form = nil }      // it belongs to the old vault
-            phase = closed
+            if !isOpen { phase = closed }
         } catch {
             guard turn == visit else { return }
             phase = before
@@ -863,6 +929,8 @@ struct Banner: Equatable, Sendable {
     func lock() {
         endSteps()
         visit += 1
+        for cancel in waits.values { cancel() }
+        waits = [:]
         sheetGrace = nil
         gate = nil
         endCloud(session)
@@ -873,6 +941,7 @@ struct Banner: Equatable, Sendable {
         form?.open = nil
         form?.stopLooking()
         if let form = form { keepPages(form) }      // pages that were said yes to stay, as a file in the form
+        let dropped = form?.dropComing() == true    // after them, because a file that joins the form clears its words
         form?.scan?.end(); form?.scan = nil         // also drops the picture nobody has said yes to
         viewing = nil
         opened = nil
@@ -886,10 +955,11 @@ struct Banner: Equatable, Sendable {
         pin.lock()
         endPeople()                 // a share that came in, its item in the clear, and the files on their way out
         // Nothing was changed in it, so it is only a copy of what has just been put away.
-        if let open = form, !open.isNew, !open.hasWork, !open.saving { form = nil }
+        if let open = form, !open.isNew, !open.hasWork, !open.saving, !dropped { form = nil }
         eraseCopies()
         if phase != .starting { phase = closed }
         opensFile = false
+        locked()
     }
 
     // Settings, as decided on 2026-12-21. It opens only while the vault is open, so neither it nor its
@@ -898,10 +968,10 @@ struct Banner: Equatable, Sendable {
     // when another app stays in front of the Mac (clickedAway). Whatever they held goes with them: a shown or typed Recovery
     // Key, the File Password, a finished export or a file to import, a typed PIN, People with its card.
 
-    // A step of Settings at work: a Face ID or Touch ID question, iCloud, a file being made or read, a file panel, a PIN
-    // being kept, a step of People. It is use, never idleness (tick, and the Mac's Watch), and a click-away waits for it.
+    // A step at work: a Face ID or Touch ID question, iCloud, a file being made or read, a file panel, the Mac's share menu, a
+    // PIN being kept, a step of People. It is use, never idleness (tick, and the Mac's Watch), and a click-away waits for it.
     var stepRuns: Bool {
-        asking > 0 || desk.working || desk.waiting || backup.isWorking || backup.confirming || backup.picking || pin.busy || people.working || people.picking
+        asking > 0 || menuOpen || desk.working || desk.waiting || backup.isWorking || backup.confirming || backup.picking || pin.busy || people.working || people.picking
     }
     // Settings closed: its pages and what they held go. The Settings list is gone already.
     private func forgetSettings() {
@@ -1065,10 +1135,15 @@ struct Banner: Equatable, Sendable {
             if turn == visit { notice = Notice(title:"This picture cannot be shared",text:"It did not open. Nothing was deleted. Try again.") }
         }
     }
-    func show(_ list: [Item]) {
+    // The one way for a list and a Trash onto the screens. Only while the opening goes on that they were read in: after a lock,
+    // and in a later opening, they are dropped. false: then the caller does nothing more on the screens either.
+    func show(_ list: [Item],_ trash: Trash? = nil,readIn here: Here) -> Bool {
+        guard holds(here) else { return false }
         let list = list.sorted { $0.shownTitle.localizedStandardCompare($1.shownTitle) == .orderedAscending }
         lists += 1
         if list != items { items = list }
+        if let trash, trash != bin.trash { bin.show(trash,ShowKey()) }
+        return true
     }
 
     // The form
@@ -1081,7 +1156,7 @@ struct Banner: Equatable, Sendable {
     }
     func edit(_ id: UUID) { if form == nil, sharing == nil, bin.question == nil, let item = items.first(where:{ $0.id == id }), !item.newer { form = CardForm(item) } }
     func save(_ form: CardForm) async {
-        guard let session = session, !form.busy else { return }
+        guard let here, !form.busy else { return }
         form.problem = nil
         // Nothing that was read is saved before the person has compared it.
         if form.isLooking { form.waitsToSave = true; return }
@@ -1090,15 +1165,13 @@ struct Banner: Equatable, Sendable {
         let item = form.kept
         if form.isEmpty { form.problem = form.item.kind == .note ? "Write something, or add a picture." : "Enter at least a number or a name, or add a picture."; phone.feel(.warning); return }
         form.saving = true
-        let turn = visit, done = phone.keepRunning("Saving")
+        let done = phone.keepRunning("Saving")
         defer { form.saving = false; done() }
         do {
-            let list = try await session.save(item,adding:form.added), trash = await session.trash()
+            let list = try await here.session.save(item,adding:form.added), trash = await here.session.trash()
             // Also after a lock: what is saved must not be saved a second time.
             if self.form === form { self.form = nil }
-            guard turn == visit else { return }
-            show(list)
-            bin.show(trash)
+            guard show(list,trash,readIn:here) else { return }
             if path.last != item.id { path = [item.id] }
             phone.feel(.done)
             say("Saved \(item.shownTitle)")
@@ -1162,17 +1235,19 @@ struct Banner: Equatable, Sendable {
 
     // Pages from the scanner are already straight and cut out.
     func take(_ scans: [Data],into form: CardForm) async {
-        await reading(form) { for scan in scans { try await self.put(scan,form.nextSide,into:form) } }
+        await reading(form) { here in for scan in scans { try await self.put(scan,form.nextSide,into:form,here) } }
     }
     // The one way for every picture, from wherever it comes: clean it, put it into the form with its side, and read it.
-    private func put(_ data: Data,_ side: Side,into form: CardForm,replacing old: UUID? = nil,taken: CleanPicture? = nil,cleans: Bool = true) async throws {
-        place(try await ready(data,cleans:cleans),side,into:form,replacing:old,taken:taken)
+    private func put(_ data: Data,_ side: Side,into form: CardForm,replacing old: UUID? = nil,taken: CleanPicture? = nil,cleans: Bool = true,_ here: Here) async throws {
+        try place(try await ready(data,cleans:cleans),side,into:form,replacing:old,taken:taken,here)
     }
     func ready(_ data: Data,cleans: Bool = true) async throws -> ReadyPicture {
         ReadyPicture(plain:try await services.pictures.clean(data),better:cleans ? try? await services.pictures.tidied(data) : nil)
     }
     // In the place of another one it is a new picture, so nothing that was read from that one stays.
-    private func place(_ picture: ReadyPicture,_ side: Side,into form: CardForm,replacing old: UUID?,taken: CleanPicture? = nil) {
+    // Nor does one that comes after a lock go in, see CardForm.dropComing.
+    private func place(_ picture: ReadyPicture,_ side: Side,into form: CardForm,replacing old: UUID?,taken: CleanPicture? = nil,_ here: Here) throws {
+        try still(here)
         var shot = CardForm.Shot(side:side,source:.new(picture.best))
         shot.taken = picture.better == nil ? taken : picture.plain
         if let i = form.shots.firstIndex(where:{ $0.id == old }) { form.shots[i] = shot } else { form.shots.append(shot) }
@@ -1184,13 +1259,16 @@ struct Banner: Equatable, Sendable {
     // The same without waiting. It counts from the touch on, so neither Save nor the question after the last side can overlook it.
     func hand(_ picture: Scanned,to form: CardForm) { form.coming += 1; Task { _ = await arrive(picture,form) } }
     private func arrive(_ picture: Scanned,_ form: CardForm) async -> Bool {
-        while form.reading { try? await Task.sleep(for:.milliseconds(30)) }
+        guard let here else { return false }
+        while form.reading, holds(here) { try? await Task.sleep(for:.milliseconds(30)) }
+        guard holds(here) else { return false }
         var done = false
-        await reading(form) {
+        await reading(form) { here in
             let ready = try await picture.ready != nil ? picture.ready! : self.ready(picture.jpeg)
-            self.place(ready,picture.side,into:form,replacing:form.unsaved(picture.side))
+            try self.place(ready,picture.side,into:form,replacing:form.unsaved(picture.side),here)
             form.retire(picture.side); done = true
         }
+        guard holds(here) else { return false }
         form.coming -= 1
         askNext(form)
         return done
@@ -1204,8 +1282,9 @@ struct Banner: Equatable, Sendable {
     }
     // Any other picture may show a whole table, so it is cut first.
     func cut(_ data: Data,into form: CardForm,replacing shot: CardForm.Shot? = nil) async {
-        await reading(form) {
+        await reading(form) { here in
             _ = try await Task.detached(priority:.userInitiated) { try PictureEdit.upright(data,longest:64) }.value
+            try self.still(here)
             form.cutting = .init(data:data,side:shot?.side ?? form.nextSide,replaces:shot?.id,taken:shot?.taken)
         }
     }
@@ -1216,18 +1295,51 @@ struct Banner: Equatable, Sendable {
             if !form.busy { form.shots[i].side = cutting.side; form.cutting = nil }
             return
         }
-        await reading(form) {
+        await reading(form) { here in
             let cut = try await Task.detached(priority:.userInitiated) { try cutting.edit.applied(to:cutting.data) }.value
-            try await self.put(cut,cutting.side,into:form,replacing:cutting.replaces,taken:cutting.asTaken ? nil : cutting.taken,cleans:cutting.replaces == nil || cutting.isNew)
+            try await self.put(cut,cutting.side,into:form,replacing:cutting.replaces,taken:cutting.asTaken ? nil : cutting.taken,cleans:cutting.replaces == nil || cutting.isNew,here)
             form.cutting = nil
         }
     }
-    private func reading(_ form: CardForm,_ work: () async throws -> Void) async {
-        guard !form.saving, !form.reading else { return }
+    // Only in the opening it began in. After a lock the form belongs to the next one, and nothing here touches it.
+    // The one way for what a page has to read first: from Photos or Files, which may still have to come from iCloud, from the
+    // clipboard or from a drop. One after the other, and a picture is cut before the next one comes. Locked meanwhile, all that
+    // is not in the form yet is dropped, and the form says so.
+    // `waits`: takes what arrived, until the person has said what the new item is.
+    func bring(into form: CardForm,_ reads: [@Sendable () async throws -> Arriving],waits: (Arriving) -> Bool = { _ in false }) async {
+        guard let here, self.form === form else { return }
+        form.loading += reads.count
+        for read in reads {
+            let found: Result<Arriving,Error>
+            do { found = .success(try await read()) } catch { found = .failure(error) }
+            guard holds(here) else { return }
+            form.loading -= 1
+            guard self.form === form else { continue }
+            switch found {
+            case .success(let arriving): if !waits(arriving) { await arrive(arriving,into:form) }
+            case .failure(let error): form.problem = error.localizedDescription
+            }
+            while form.loading > 0, form.cutting != nil || form.reading, self.form === form, holds(here) { try? await Task.sleep(for:.milliseconds(200)) }
+        }
+    }
+    // The same on the page of the camera, for the side it asks for.
+    func bring(into form: CardForm,_ scan: Scan,_ read: @escaping @Sendable () async throws -> Data) async {
+        guard let here, self.form === form else { return }
+        form.loading += 1
+        do {
+            let data = try await read()
+            guard holds(here) else { return }
+            await chosen(data,form,scan)
+        } catch { if holds(here) { form.problem = error.localizedDescription } }
+        if holds(here) { form.loading -= 1 }
+    }
+    private func reading(_ form: CardForm,_ work: (Here) async throws -> Void) async {
+        guard let here, !form.saving, !form.reading else { return }
         form.problem = nil
         form.reading = true
-        defer { form.reading = false }
-        do { try await work() } catch {
+        defer { if holds(here) { form.reading = false } }
+        do { try await work(here) } catch {
+            guard holds(here) else { return }
             form.problem = error.localizedDescription
             phone.feel(.warning)
         }
@@ -1237,7 +1349,8 @@ struct Banner: Equatable, Sendable {
     }
     func openSettings() { phone.openSettings() }
 
-    func say(_ text: String) {              // a banner for a moment
+    func say(_ text: String) {              // a banner for a moment. It can name an item, so none comes while locked
+        guard isOpen else { return }
         let next = Banner(text:text)
         banner = next
         Task {

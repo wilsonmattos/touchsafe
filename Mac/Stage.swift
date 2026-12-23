@@ -154,7 +154,12 @@ final class Stage: NSView, NSServicesMenuRequestor {
         if let type = returnType, NSImage.imageTypes.contains(type.rawValue), desk.usualTarget != nil { return self }
         return super.validRequestor(forSendType:send,returnType:returnType)
     }
-    func readSelection(from board: NSPasteboard) -> Bool { desk.usualTarget.map { take(board,$0) } ?? false }
+    // Its picture may come minutes later, and macOS does not say when it was asked for. So the last menu that offered one counts
+    // (CameraMenu): was that in an earlier opening of the vault, nothing that comes goes in.
+    func readSelection(from board: NSPasteboard) -> Bool {
+        if let camera = desk.camera, !camera.answer(model,{}) { return false }
+        return desk.usualTarget.map { take(board,$0) } ?? false
+    }
     func writeSelection(to board: NSPasteboard,types: [NSPasteboard.PasteboardType]) -> Bool { false }
 }
 

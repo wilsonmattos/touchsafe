@@ -50,9 +50,11 @@ extension AppModel {
         (pin.busy,pin.problem) = (true,nil)
         defer { if turn == visit { pin.busy = false } }
         do {
-            try await services.vault.setPin(first,for:session,asking:reason,while:pass)
+            let vault = services.vault
+            try await untilLock { try await vault.setPin(first,for:session,asking:reason,while:pass) }      // the pass says whether it may still write
             guard turn == visit else { return false }
             await refreshPin()
+            guard turn == visit else { return false }
             phone.feel(.done)
             say("Your Access PIN is set.")
             return true
@@ -75,6 +77,6 @@ extension AppModel {
         }
         guard turn == visit else { return }
         await refreshPin()
-        say("The Access PIN is turned off.")
+        if turn == visit { say("The Access PIN is turned off.") }
     }
 }

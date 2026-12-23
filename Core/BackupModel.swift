@@ -129,18 +129,16 @@ extension AppModel {
     }
     // Looks at the whole file first. Then everything that is not here yet comes in, in one step.
     func runImport() async {
-        guard let session = session, let source = backup.source, backup.page == .importing, backup.stage == .asking else { return }
+        guard let here, let source = backup.source, backup.page == .importing, backup.stage == .asking else { return }
         guard !Export.tidy(backup.password).isEmpty else { backup.problem = "Enter the File Password."; phone.feel(.warning); return }
         let (work,progress) = begin(), done = phone.keepRunning("Import"), password = backup.password
         defer { done() }
         backup.stage = .working
         do {
             let contents = try await Task.detached(priority:.userInitiated) { try source.open(password) { progress($0/2) } }.value
-            let brought = try await session.importing(contents) { progress(0.5+$0/2) }
-            let list = await session.items(), trash = await session.trash()
-            guard backup.work === work else { return }
-            show(list)
-            bin.show(trash)
+            let brought = try await here.session.importing(contents) { progress(0.5+$0/2) }
+            let list = await here.session.items(), trash = await here.session.trash()
+            guard backup.work === work, show(list,trash,readIn:here) else { return }
             backup.stage = .brought(brought,titles:brought.items.compactMap { id in list.first { $0.id == id }?.shownTitle }.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
             (backup.password,backup.source) = ("",nil)
             phone.feel(.done)

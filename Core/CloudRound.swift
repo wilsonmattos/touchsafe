@@ -7,10 +7,15 @@ struct CloudMemory {
     var older: Set<Data> = []               // the salts of files with an older Recovery Key than this one
     var copies: [String:(stamp: CloudBox.Stamp,body: VaultBody)] = [:]          // this device's own daily copies
     var sight: Sight?                       // as the last round saw it. nil: not reachable
-    var running: Task<Void,Never>?, again = false, closing = false, first = true
+    var running: Task<Void,Never>?, again = false, first = true
+    // The vault locks, or iCloud is being turned off. What waits for iCloud then ends, see CloudBox.look.
+    var closing = false { didSet { if closing { open.end() } else if oldValue { open = StepPass() } } }
+    private(set) var open = StepPass()
+    var needed: Set<UUID> = []              // the photos that this device's daily copies name, as its file says
     var otherAccount = false, unsent = false, problem: String?
     var behind = false                      // a Start Over on another device set this device's Recovery Key aside
-    var aside: Set<Data> = []               // the Recovery Keys that a Start Over set aside, by their salts
+    var foreign = false                     // this device's file is gone, and the files there have keys that it never had
+    var leftPhotos: Set<UUID> = []          // pictures that are only in a folder of a Start Over
     var next: Data?                         // the salt of the Recovery Key that another device changed this one to, when it is not here
     var sentNames: Set<String> = []         // what was written last. It may still be on its way
     var leaving = false                     // Turn Off: this device's file says that iCloud is off here, see News.off
@@ -41,11 +46,29 @@ extension VaultVisit {
         memory.running = nil
         return false
     }
-    // A lock: what is under way is finished, and only what was changed here still goes out.
+    // A lock: what is under way is finished, and only what was changed here still goes out. A round that runs is waited for, and
+    // another one begins only when something was changed after this one had written it.
     func finish() async {
         memory.closing = true
-        if memory.unsent || memory.running != nil { _ = await sync() }
+        if let running = memory.running {
+            await running.value
+            if let sight = memory.sight, !isSaid(sight) { _ = await sync() }
+        } else if memory.unsent { _ = await sync() }
         await cloudBox?.leave()
+    }
+    // What this device's file in iCloud has to say now.
+    private func ownNews(_ sight: Sight) -> News {
+        var file = body.news(needed:memory.needed,here:here)
+        // Keys that a newer version on this device wrote at the top of its file stay there.
+        file.body.rest = sight.news(body.device)?.body.rest ?? [:]
+        file.last = day
+        file.off = memory.leaving
+        return file
+    }
+    // Whether its file says all of it and is sealed with the Recovery Key it has now, and every picture that was never sent has
+    // been handed to iCloud.
+    private func isSaid(_ sight: Sight) -> Bool {
+        sight.news(body.device) == ownNews(sight) && memory.files[CloudName.device(body.device)]?.salt == body.own.secret?.salt && body.own.unsent.isDisjoint(with:here)
     }
     private func save(_ next: VaultBody,adding photos: [SealedPhoto] = [],keepPrevious: Bool = false) throws {
         guard !retired else { throw LockProblem.canceled }
@@ -59,7 +82,7 @@ extension VaultVisit {
     }
     private func visitCloud() async throws {
         guard let cloud = cloudBox, let secret = body.own.secret else { return }
-        let shelf = await cloud.look(wait:memory.first && !memory.closing ? 5 : 0)
+        let shelf = await cloud.look(wait:memory.first && !memory.closing ? 5 : 0,while:memory.open)
         guard goes else { return }
         guard let shelf else { (memory.sight,memory.problem) = (nil,CloudWords.off); return }
         memory.first = false
@@ -69,19 +92,33 @@ extension VaultVisit {
         // A Start Over set this device's Recovery Key aside: what is in iCloud now belongs to a new one. Nothing is read, written,
         // sent or erased there until the person connects with it, so the two never mix. While this device's own file in the
         // folder that was set aside is still on its way, it cannot tell yet, and waits.
-        let aside = await cloud.setAside()
+        // The same for a device that was away while its key was changed and the new one was set aside: the notes lead there.
+        let fate = await cloud.fate(of:secret,body.mine,before:Set(body.own.earlierSecrets.map(\.salt)))
         guard goes else { return }
-        memory.aside = aside.salts
-        memory.behind = aside.salts.contains(secret.salt)
-        if memory.behind || !aside.waiting.isDisjoint(with:body.mine) {
-            (memory.sight,memory.problem,memory.unsent) = (nil,memory.behind ? CloudWords.behind : CloudWords.waits,true)
+        (memory.behind,memory.foreign) = (fate.behind,false)
+        if fate.behind || fate.waits {
+            (memory.sight,memory.next,memory.problem,memory.unsent) = (nil,nil,fate.behind ? CloudWords.behind : CloudWords.asideWaits,true)
             return
         }
         // The iCloud copy was deleted, with Delete the iCloud Copy on another device or in the iCloud settings: this device had
         // its file there, and iCloud's whole list names no file of any device and nothing set aside. That deletes nothing here.
         // Every item, picture and Trash stays, nothing is written, sent or shared there, and iCloud is turned off on this device,
         // so that the person decides whether a new iCloud copy begins. The same during an erase, which takes the device files first.
-        if body.own.inCloud, shelf.complete, !shelf.names.contains(where:{ CloudName.device(in:$0) != nil }), aside.salts.isEmpty, aside.waiting.isEmpty {
+        // Except when a Start Over that did not finish could not put this device's file back: then nothing was deleted, and it
+        // writes its file again.
+        var again = false
+        if body.own.inCloud, shelf.complete, !shelf.names.contains(where:{ CloudName.device(in:$0) != nil }), !fate.aside {
+            switch await ownLeft(cloud,secret) {
+            case .again: again = true
+            case .unsure:
+                guard goes else { return }
+                (memory.sight,memory.problem,memory.unsent) = (nil,CloudWords.leftUnsure,true)
+                return
+            case .no: break
+            }
+            guard goes else { return }
+        }
+        if !again, body.own.inCloud, shelf.complete, !shelf.names.contains(where:{ CloudName.device(in:$0) != nil }), !fate.aside {
             try save(body.keeping(nil).noting { $0.gone = true })
             (memory.sight,memory.files,memory.copies,memory.older,memory.next,memory.sentNames,memory.problem,memory.unsent) = (nil,[:],[:],[],nil,[],nil,false)
             await cloud.leave()
@@ -100,19 +137,25 @@ extension VaultVisit {
             var note = await cloud.note(after:old)
             if note.next == nil { note = try await cloud.noteNext(old,secret.salt) }
             guard goes else { return }
-            if !note.sure { noted = false }
-            guard let named = note.next else { continue }       // iCloud has one that is not here yet
-            if named != secret.salt, !body.own.changedFrom.contains(named) { noted = false }
-            if !ours.contains(named), lost == nil { lost = (old,named) }
+            guard let named = note.next else { noted = false; continue }       // iCloud has one that is not here yet
+            let what = await cloud.named(named)
+            guard goes else { return }
+            // Both keys of a change that two devices made can be over: a Start Over set the one that won aside, and this
+            // device was connected with another one since. Such a note asks for nothing, and holds nothing up.
+            if !ours.contains(named), what.aside { continue }
+            if !note.sure || named != secret.salt && !body.own.changedFrom.contains(named) { noted = false }
+            // Only once that key is known to exist. The device that made it may be lost, and with it the only copy.
+            if !ours.contains(named), lost == nil, what.exists { lost = (old,named) }
         }
         // It was changed on another device. With the new one in iCloud Keychain this device takes it, and this round seals its
         // own files again with it. Without it the person is asked, and until then this device goes on with the one it has: the
         // device that changed it keeps the old one until every file that it locks was sealed again. A key that won over this
         // device's own is taken for the faces that were trusted for the key that both replaced.
         memory.next = nil
-        var following = lost?.next
-        if following == nil, let after = await cloud.note(after:secret).next, after != secret.salt { following = after }
-        if let next = following {
+        await cloud.follows(secret.salt,lost?.next)
+        _ = await cloud.note(after:secret)          // it takes the doubles of that note away
+        guard goes else { return }
+        if let next = lost?.next ?? fate.next {
             if let taken = try await cloud.taking(after:lost?.old ?? secret,next) {
                 guard goes else { return }
                 try save(body.keeping(taken))
@@ -121,7 +164,6 @@ extension VaultVisit {
                 memory.again = true
                 return
             }
-            if lost != nil { await cloud.follows(secret.salt,next) }
             memory.next = next
         }
 
@@ -129,21 +171,36 @@ extension VaultVisit {
         var sight = Sight(account:shelf.account,complete:shelf.complete,photos:Set(shelf.names.compactMap(CloudName.photo(in:))))
         for name in shelf.names.sorted() { if let device = CloudName.device(in:name) { sight.devices[device] = await file(name,cloud,secret) } }
         guard goes else { return }
+        memory.files = memory.files.filter { shelf.names.contains($0.key) }
         // Its own file is gone, and no file of another device could be read: iCloud's list may still name files that were just
         // erased with the iCloud copy. Nothing is written or sent before the list or a file says which, so a deleted copy does
         // not come back with this device's file. A removed device joins again as soon as it has read one.
-        if body.own.inCloud, sight.devices[body.device] == nil, sight.news.isEmpty {
-            (memory.sight,memory.problem,memory.unsent) = (nil,CloudWords.gathering,true)
+        // When every file there is here, and is locked with keys that this device never had, it asks for that key: the copy was
+        // deleted and begun again, or this device was removed on another one and the key was changed since.
+        if body.own.inCloud, !again, sight.devices[body.device] == nil, sight.news.isEmpty {
+            let closed = sight.complete && !sight.devices.isEmpty && sight.devices.allSatisfy { if case .broken = $0.value { return memory.files[CloudName.device($0.key)]?.salt.map { $0 != secret.salt } ?? false } else { return false } }
+            memory.foreign = closed
+            (memory.sight,memory.problem,memory.unsent) = (nil,memory.next != nil ? CloudWords.older : closed ? CloudWords.foreign : CloudWords.gathering,true)
             return
         }
         memory.sight = sight
         // A file with another salt is locked with another password. One with this salt that does not open is damaged.
         let closed = sight.devices.filter { if case .broken = $0.value { return !body.mine.contains($0.key) } else { return false } }.map { memory.files[CloudName.device($0.key)]?.salt ?? secret.salt }
-        // A file with a Recovery Key that a Start Over set aside is never one to connect to: its device has to take the new one.
-        memory.older = Set(closed.filter { CloudFile.isOlder($0,than:secret.salt) && !aside.salts.contains($0) })
+        // A file with a Recovery Key that was replaced is never one to connect to: its device has to take the new one. While
+        // something that would tell is still on its way, nobody is asked.
+        // The same for a file that opens with a key this device had before, when no note says that it was replaced: a person gave
+        // this device another key while the others went on with that one. Not a device that turned iCloud off.
+        let before = Set(body.own.earlierSecrets.map(\.salt)).subtracting(body.own.changedFrom)
+        let apart = Set(sight.devices.compactMap { device,file -> Data? in
+            guard case .read(let news) = file, !news.off, !body.mine.contains(device), let salt = memory.files[CloudName.device(device)]?.salt, before.contains(salt), CloudFile.isOlder(salt,than:secret.salt) else { return nil }
+            return salt
+        })
+        let (replaced,late) = await cloud.replaced(among:Set(closed).union(apart))
+        guard goes else { return }
+        memory.older = Set((closed+apart).filter { CloudFile.isOlder($0,than:secret.salt) && !replaced.contains($0) && !late })
         memory.problem = sight.devices.contains { if case .newer = $0.value { return true } else { return false } } ? CloudWords.newer
             : !memory.older.isEmpty ? CloudWords.older : closed.contains(secret.salt) ? CloudWords.stranger
-            : closed.contains(where:aside.salts.contains) ? CloudWords.stillOld : closed.isEmpty ? nil : CloudWords.split
+            : closed.contains(where:replaced.contains) ? CloudWords.stillOld : closed.isEmpty ? nil : late ? CloudWords.gathering : CloudWords.split
         if memory.next != nil, memory.problem != CloudWords.newer { memory.problem = CloudWords.older }
 
         // A person removed this device on another one. When nothing is lost by it, it writes, sends and erases nothing more in
@@ -188,11 +245,8 @@ extension VaultVisit {
         var needed = memory.copies.values.reduce(into:Set<UUID>()) { $0.formUnion($1.body.held) }
         // A copy that is not here yet may need more than the others. What was said before still holds then.
         if !copiesRead { needed.formUnion(sight.news(body.device)?.needed ?? []) }
-        var file = body.news(needed:needed,here:here)
-        // Keys that a newer version on this device wrote at the top of its file stay there.
-        file.body.rest = sight.news(body.device)?.body.rest ?? [:]
-        file.last = day
-        file.off = memory.leaving
+        memory.needed = needed
+        let file = ownNews(sight)
         // Also when only the password is another one. The file can be open here and still be locked with the one before it.
         if mayWrite, sight.news(body.device) != file || memory.files[CloudName.device(body.device)]?.salt != secret.salt {
             let name = CloudName.device(body.device), device = body.device
@@ -219,7 +273,8 @@ extension VaultVisit {
         }
         let (left,stuck) = await cloud.sent(memory.sentNames)
         if left { memory.sentNames = [] }
-        memory.unsent = !left || !mayWrite || !body.own.unsent.isDisjoint(with:here) || memory.again
+        // Also what was changed while this round was at its end.
+        memory.unsent = !left || !mayWrite || !isSaid(memory.sight ?? sight) || memory.again
         if let stuck { memory.problem = stuck }
         _ = cloud.keys.share(secret)
     }
@@ -229,18 +284,41 @@ extension VaultVisit {
         switch await cloud.read(name) {
         case .missing, .unreadable: return .waiting
         case .data(let data,let stamp):
-            // Right after taking another password the files of this device, and of those that had the same one, still have the one before it.
-            let salt = CloudFile.salt(of:data)
-            let key = ([secret]+body.own.earlierSecrets).first { $0.salt == salt }?.key ?? salt.flatMap { try? CloudFile.derive(secret.password,salt:$0) } ?? secret.key
-            let file: Sight.File
-            switch CloudFile.open(data,key:key) {
-            case .json(let json): file = (try? News(json)).map(Sight.File.read) ?? .newer
-            case .newer: file = .newer
-            case .stranger, .broken: file = .broken
-            }
-            memory.files[name] = (stamp,file,salt)
+            let file = opened(data,secret)
+            memory.files[name] = (stamp,file,CloudFile.salt(of:data))
             return file
         }
+    }
+    private func opened(_ data: Data,_ secret: CloudSecret) -> Sight.File {
+        // Right after taking another password the files of this device, and of those that had the same one, still have the one before it.
+        let salt = CloudFile.salt(of:data)
+        let key = ([secret]+body.own.earlierSecrets).first { $0.salt == salt }?.key ?? salt.flatMap { try? CloudFile.derive(secret.password,salt:$0) } ?? secret.key
+        switch CloudFile.open(data,key:key) {
+        case .json(let json): return (try? News(json)).map(Sight.File.read) ?? .newer
+        case .newer: return .newer
+        case .stranger, .broken: return .broken
+        }
+    }
+
+    // No file of any device is at the top. Whether this device's own is in a folder that a Start Over could not put back, locked
+    // with its own key: then the iCloud copy was not deleted, and it writes its file again. Never when it was removed on
+    // another device, and not when that cannot be known: every other device that this vault knows must have a file there that
+    // opens, and none may say so. Delete the iCloud Copy takes that folder away first, so it is looked for right here.
+    private enum Left { case no, unsure, again }
+    private func ownLeft(_ cloud: CloudBox,_ secret: CloudSecret) async -> Left {
+        let left = await cloud.leftFiles(), mine = body.mine
+        guard !mine.isDisjoint(with:left.keys) else { return .no }
+        var files: [UUID:[Sight.File]] = [:]
+        for (device,names) in left { for name in names {
+            if case .data(let data,_) = await cloud.read(name) { files[device,default:[]].append(opened(data,secret)) } else { files[device,default:[]].append(.waiting) }
+        } }
+        func read(_ device: UUID) -> [News] { (files[device] ?? []).compactMap { if case .read(let news) = $0 { return news } else { return nil } } }
+        let own = mine.flatMap { files[$0] ?? [] }
+        guard own.contains(where:{ if case .read = $0 { return true } else { return false } }) else { return own.contains { if case .waiting = $0 { return true } else { return false } } ? .unsure : .no }
+        let others = Set(left.keys).union(body.seen.keys).subtracting(body.away).subtracting(mine)
+        if others.flatMap(read).contains(where:{ news in !news.body.away.isDisjoint(with:mine) || news.body.removals.contains { mine.contains($0.device) && !mine.contains($0.mark.device) } }) { return .no }
+        guard others.allSatisfy({ !read($0).isEmpty && read($0).count == files[$0]?.count }), await cloud.hasLooked() else { return .unsure }
+        return .again
     }
 
     // MARK: Daily copies
@@ -300,16 +378,23 @@ extension VaultVisit {
     // Its photos are here and open before the vault names them.
     func bring(_ item: UUID,from copy: DailyCopy) async throws -> Brought {
         guard let cloud = cloudBox, let record = memory.copies[copy.id]?.body.record(item) else { throw Problem("This backup is not on this \(Device.name) yet. Try again in a minute.") }
+        let left = await cloud.leftPhotos()
         guard body.record(item)?.standing != .list else { throw Problem("This item is in your list already. Nothing was changed.") }
         var got: [SealedPhoto] = []
         for photo in record.photos where photo.standing == .list && !body.good.contains(photo.id) && !folder.has(folder.photo(photo.id)) {
             guard let key = photo.key else { continue }
+            // Each place it can be in, until one is the picture. Only while one of them is not here is there anything to wait for.
             var data: Data?
             for _ in 0..<30 {
-                if case .data(let found,_) = await cloud.read(CloudName.photo(photo.id),limit:PhotoStore.largest) { data = found; break }
+                var waits = false
+                for name in [CloudName.photo(photo.id)]+(left[photo.id] ?? []) {
+                    guard case .data(let found,_) = await cloud.read(name,limit:PhotoStore.largest) else { waits = true; continue }
+                    if (try? PhotoStore.check(found,id:photo.id,key:key)) != nil { data = found; break }
+                }
+                if data != nil || !waits { break }
                 try await Task.sleep(for:.seconds(1))
             }
-            guard let data, (try? PhotoStore.check(data,id:photo.id,key:key)) != nil else { throw Problem("A picture of this item has not arrived from iCloud yet. Nothing was changed. Try again in a minute.") }
+            guard let data else { throw Problem("A picture of this item has not arrived from iCloud yet. Nothing was changed. Try again in a minute.") }
             got.append(SealedPhoto(id:photo.id,key:key,file:data))
         }
         var (next,missing) = body.bringing(record,now:clock())
@@ -331,6 +416,26 @@ extension VaultVisit {
             damaged.remove(id)
         }
         if damaged != body.own.damaged { try save(body.noting { $0.damaged = damaged }) }
+        // One that is not at the top can be in a folder of a Start Over, set aside or not put back. Its own key proves it, and it
+        // is only read: from here it goes to the top as any picture that is missing there. Only what an item still names is
+        // looked for, so nothing that was deleted for good comes back.
+        let missing = body.photosToFetch(here:here).subtracting(sight.photos)
+        memory.leftPhotos = []
+        guard !missing.isEmpty else { return }
+        let left = await cloud.leftPhotos()
+        memory.leftPhotos = missing.intersection(left.keys)
+        for id in memory.leftPhotos.sorted(by:{ $0.uuidString < $1.uuidString }) {
+            var waits = false
+            for name in left[id]! {
+                guard case .data(let data,_) = await cloud.read(name,limit:PhotoStore.largest) else { waits = true; continue }
+                guard goes, !memory.closing else { return }
+                guard let key = body.photo(id)?.key, (try? PhotoStore.check(data,id:id,key:key)) != nil else { continue }
+                try upkeep.receive(SealedPhoto(id:id,key:key,file:data))
+                waits = true
+                break
+            }
+            if !waits { memory.leftPhotos.remove(id) }          // each is here, and none is this picture
+        }
     }
     private func send(_ sight: Sight,_ cloud: CloudBox) async throws {
         var done: Set<UUID> = []
@@ -353,9 +458,12 @@ extension VaultVisit {
     func connect(_ secret: CloudSecret) async throws -> [Item] {
         guard let cloud = cloudBox, let shelf = await cloud.look(wait:0) else { throw Problem(CloudWords.off) }
         var next = body.connected(to:shelf.account,here:here)
+        // Another key by the person's choice: what this device had changed its own one to before asks for nothing anymore.
+        // Off and on again with the same key is no such choice: a note that was not written yet still has to be.
+        if (next.own.secret ?? next.own.earlierSecrets.last)?.salt != secret.salt { next.own.changedFrom = [] }
         next = next.keeping(secret)
         // What this vault knew of the other iCloud says nothing about this one.
-        memory.files = [:]; memory.copies = [:]; memory.otherAccount = false; memory.older = []; memory.first = true; memory.behind = false; memory.next = nil
+        memory.files = [:]; memory.copies = [:]; memory.otherAccount = false; memory.older = []; memory.first = true; memory.behind = false; memory.foreign = false; memory.next = nil
         try save(next)
         _ = cloud.keys.share(secret)
         return body.list
@@ -365,7 +473,7 @@ extension VaultVisit {
         guard let cloud = cloudBox, let shelf = await cloud.look(wait:0) else { throw Problem(CloudWords.off) }
         var next = body.connected(to:shelf.account,here:here).keeping(secret)
         let sending = next.held.subtracting(next.good).intersection(here)
-        next = next.noting { $0.unsent.formUnion(sending); $0.damaged = [] }
+        next = next.noting { $0.unsent.formUnion(sending); $0.damaged = []; $0.changedFrom = [] }
         memory = CloudMemory()
         try save(next)
         _ = cloud.keys.share(secret)
@@ -414,7 +522,7 @@ extension VaultVisit {
     private func judgingErase() -> EraseCheck {
         guard body.own.secret != nil else { return EraseCheck(problem:CloudWords.off) }
         if memory.otherAccount { return EraseCheck(problem:CloudWords.anotherAccount) }
-        if memory.behind { return EraseCheck(problem:CloudWords.behind) }
+        if memory.behind || memory.foreign { return EraseCheck(problem:memory.problem ?? CloudWords.behind) }
         guard let sight = memory.sight, sight.complete, body.belongs(to:sight.account) else { return EraseCheck(problem:memory.problem ?? CloudWords.slow) }
         let devices = body.stillUsing(sight).map(known).sorted { ($0.name,$0.id.uuidString) < ($1.name,$1.id.uuidString) }
         return EraseCheck(devices:devices,notHere:body.held.subtracting(body.good).subtracting(here).count)
@@ -446,22 +554,23 @@ extension VaultVisit {
         guard let box = cloudBox else { return CloudStatus() }
         if memory.removed { return CloudStatus(on:true,removed:true) }
         guard body.own.secret != nil else { return CloudStatus(gone:body.own.gone,unfinished:body.own.erasing) }
-        if !memory.sentNames.isEmpty, await box.sent(memory.sentNames).all { memory.sentNames = []; if !memory.again, memory.running == nil, memory.problem == nil { memory.unsent = !body.own.unsent.isDisjoint(with:here) } }
+        if !memory.sentNames.isEmpty, await box.sent(memory.sentNames).all { memory.sentNames = []; if !memory.again, memory.running == nil, memory.problem == nil { memory.unsent = !(memory.sight.map(isSaid) ?? body.own.unsent.isDisjoint(with:here)) } }
         let missing = body.held.subtracting(body.good).subtracting(here)
         var status = CloudStatus(on:true,otherAccount:memory.otherAccount,unsent:memory.unsent,received:UserDefaults.standard.object(forKey:Self.received) as? Date,
                                  problem:memory.problem,passwordSaved:body.own.told,needsUpdate:memory.problem == CloudWords.newer)
-        for id in missing { status.away[id] = memory.behind ? .notYet : memory.sight == nil ? .offline : memory.sight!.photos.contains(id) ? .downloading : .notYet }
+        for id in missing { status.away[id] = memory.behind ? .notYet : memory.sight == nil ? .offline : memory.sight!.photos.contains(id) || memory.leftPhotos.contains(id) ? .downloading : .notYet }
         if memory.otherAccount { status.onlyInOther = missing.count }
-        if !memory.otherAccount, !memory.older.isEmpty, let own = body.own.secret?.salt { status.older = OlderPassword(own:own,isHere:box.keys.load().contains { memory.older.contains($0.salt) }) }
+        if !memory.otherAccount, !memory.older.isEmpty, let own = body.own.secret?.salt { status.older = OlderPassword(own:own,isHere:await box.offers(own)) }
         // Its own Recovery Key was set aside. The page connects with one that was not, which iCloud Keychain may have brought.
+        // One touch is enough only when a file in iCloud proves the key that iCloud Keychain has, see CloudBox.choose.
         // It was changed on another device, and the new one is not here: the page asks for it.
-        if let next = memory.next, let own = body.own.secret?.salt {
+        if memory.next != nil, let own = body.own.secret?.salt {
             status.keyChanged = true
-            status.older = OlderPassword(own:own,isHere:box.keys.load().contains { $0.salt == next })
+            status.older = OlderPassword(own:own,isHere:await box.offers(own))
         }
-        if memory.behind, let own = body.own.secret?.salt {
-            status.leftBehind = true
-            status.older = OlderPassword(own:own,isHere:box.keys.load().contains { !memory.aside.contains($0.salt) && $0.salt != own })
+        if memory.behind || memory.foreign, let own = body.own.secret?.salt {
+            (status.leftBehind,status.foreign) = (memory.behind,memory.foreign)
+            status.older = OlderPassword(own:own,isHere:await box.offers(own))
         }
         return status
     }
@@ -470,10 +579,15 @@ extension VaultVisit {
         guard let box = cloudBox, goes, memory.running == nil else { return false }
         // Behind: only the person can change it, or the device that started over, when it put everything back.
         if memory.behind {
-            guard let own = body.own.secret?.salt else { return false }
-            return await !box.setAside().salts.contains(own)
+            guard let own = body.own.secret else { return false }
+            return await !box.fate(of:own,body.mine,before:Set(body.own.earlierSecrets.map(\.salt))).behind
         }
         guard let shelf = await box.look(wait:0) else { return false }
+        // Beside files of a key that it never had: only when those files change. The key itself comes from the person.
+        if memory.foreign {
+            let names = shelf.names.filter { CloudName.device(in:$0) != nil }, stamps = await box.stamps(names)
+            return Set(names) != Set(memory.files.keys) || names.contains { stamps[$0] != memory.files[$0]?.stamp }
+        }
         if memory.otherAccount || memory.sight == nil { return body.belongs(to:shelf.account) || !memory.otherAccount }
         let names = shelf.names.filter { CloudName.device(in:$0) != nil }, stamps = await box.stamps(names)
         if Set(names) != Set(memory.files.keys) || names.contains(where:{ stamps[$0] != memory.files[$0]?.stamp }) { return true }
@@ -481,7 +595,10 @@ extension VaultVisit {
         if let problem = memory.problem, ![CloudWords.newer,CloudWords.stranger,CloudWords.split,CloudWords.older,CloudWords.stillOld].contains(problem) { return true }
         if body.mine.isDisjoint(with:names.compactMap(CloudName.device(in:))) { return true }       // somebody deleted the data in iCloud
         let wanted = Set(body.photosToFetch(here:here).map(CloudName.photo)).intersection(shelf.names)
-        return await !box.stamps(wanted).isEmpty
+        if await !box.stamps(wanted).isEmpty { return true }
+        guard !memory.leftPhotos.isEmpty else { return false }
+        let left = await box.leftPhotos()
+        return await !box.stamps(Set(memory.leftPhotos.subtracting(here).flatMap { left[$0] ?? [] })).isEmpty
     }
     // Each of these is async although it waits for nothing. Otherwise a call from outside would take the default of the protocol.
     func backupPassword() async -> String? { body.own.secret?.password }

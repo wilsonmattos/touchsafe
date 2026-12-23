@@ -13,8 +13,8 @@ mkdir -p "$work/home"
 {
     echo 'import Foundation'
     echo '@main enum Main { @MainActor static func main() async {'
-    # A test that waits for good must fail, not hang.
-    echo '    Thread.detachNewThread { Thread.sleep(forTimeInterval:900); print("FAILED the tests did not finish in 15 minutes"); exit(1) }'
+    # A test that waits for good must fail, not hang: 5 minutes for each, see TimeLimit in Tests/Support.swift.
+    echo '    TimeLimit.start(whole:2100)'
     # Some tests start this program again, because it has to end in the middle of a save.
     echo '    if CommandLine.arguments.dropFirst().first == "--child" { await Child.run(Array(CommandLine.arguments.dropFirst(2))) }'
     for f in Tests/*Tests.swift; do echo "    await $(basename "$f" .swift).run()"; done

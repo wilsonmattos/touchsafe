@@ -113,6 +113,20 @@ extension Taps {
         wait(app.staticTexts["Your Recovery Key"],"the new Recovery Key"); wait(app.buttons["Copy"],"Copy"); sleep(1); keep("3new-key")
         sky("behind","cloud",["-look","dark"]); wait(app.staticTexts["TouchSafe was started over"],"the device that was left behind"); XCTAssertFalse(app.buttons["Start Over in iCloud"].exists,"a connected device offers to start over"); sleep(1); keep("4behind"); measure("left behind")
     }
+    // T-734: a typed key that was replaced asks before anything. Cancel changes nothing and empties the field, and Get My Items
+    // says what came. A connected device beside another iCloud is asked for its key, and never offered to start over.
+    func testCloudOldKey() {
+        let old = "DEMQA-BCDEF-GHJKL-MNPQR-STUVW-XYZ22"
+        sky("typed","cloud",["-look","dark"]); let box = app.textFields["Recovery Key"]; wait(box,"the field"); type(old); app.typeText("\n")
+        question("A newer Recovery Key replaced this one",["does not open the files of 2 other devices","It will not connect","items you deleted since may come back"],"1question"); press("Cancel")
+        wait(app.staticTexts["One more step"],"the page after Cancel"); XCTAssertNotEqual(box.value as? String,old,"the old key stays in the field")
+        type(old); app.typeText("\n"); wait(app.buttons["Get My Items"],"the question again"); press("Get My Items")
+        wait(app.staticTexts["Your items are here"],"what came"); sleep(1); keep("2came")
+        for (name,title) in [("unproven","One more step"),("missing","One more step"),("foreign","iCloud has another Recovery Key")] {
+            sky(name,"cloud"); wait(app.staticTexts[title],"the page \(name)"); sleep(1); keep("3\(name)"); XCTAssertEqual(app.buttons["Start Over in iCloud"].exists,name != "foreign","\(name): Start Over")
+            sky(name,"cloud",big+["-look","dark"]); wait(app.staticTexts[title],"the page \(name), large"); reach(app.textFields["Recovery Key"],6); sleep(1); keep("4\(name)-large")
+        }
+    }
     // T-420 and T-430: the Recovery Key page has a quiet Change Recovery Key, which asks first, and Cancel changes nothing.
     // Change Key shows the new key, Not saved yet. T-461: before that the saved key is covered until Show Recovery Key.
     func testCloudChangeKey() {

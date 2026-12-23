@@ -35,9 +35,10 @@ import AppKit
             mine("Lock TouchSafe",#selector(lock),"l"),line(),
             theirs("Hide TouchSafe",#selector(NSApplication.hide(_:)),"h"),theirs("Hide Others",#selector(NSApplication.hideOtherApplications(_:)),"h",[.command,.option]),
             theirs("Show All",#selector(NSApplication.unhideAllApplications(_:))),line(),theirs("Quit TouchSafe",#selector(NSApplication.terminate(_:)),"q")])
-        _ = menu("File",[mine("Add\u{2026}",#selector(add),"n"),mine("Edit\u{2026}",#selector(edit),"e"),mine("Save",#selector(save),"s"),line(),
+        let file = menu("File",[mine("Add\u{2026}",#selector(add),"n"),mine("Edit\u{2026}",#selector(edit),"e"),mine("Save",#selector(save),"s"),line(),
             mine("Picture or File\u{2026}",#selector(chooseFile),"o"),Desk.cameraItem(),mine("Share\u{2026}",#selector(share),"s",[.command,.shift]),line(),
             mine("Delete\u{2026}",#selector(delete),"\u{8}"),line(),theirs("Close Window",#selector(NSWindow.performClose(_:)),"w")])
+        file.delegate = desk.cameraMenu
         _ = menu("Edit",[theirs("Undo",Selector(("undo:")),"z"),theirs("Redo",Selector(("redo:")),"z",[.command,.shift]),line(),
             theirs("Cut",#selector(NSText.cut(_:)),"x"),mine("Copy",#selector(copyIt),"c"),mine("Copy Security Code",#selector(copyCode),"c",[.command,.option]),
             mine("Paste",#selector(paste),"v"),theirs("Select All",#selector(NSText.selectAll(_:)),"a"),line(),mine("Find",#selector(find),"f")])
@@ -90,7 +91,7 @@ import AppKit
     }
     @objc func checkForUpdates() { Updates.updater?.check() }
     @objc func settings() { if desk.front == .nothing { model.settings = true } }
-    @objc func lock() { model.lock(); desk.locked() }
+    @objc func lock() { model.lock() }
     @objc func add() { if desk.front == .nothing { model.add(nil) } }
     @objc func edit() { if desk.front == .nothing, let item = desk.current { model.edit(item.id) } }
     @objc func save() { if desk.front == .form, let form = model.form, !form.picksKind, form.cutting == nil, form.checking == nil { desk.window?.makeFirstResponder(nil); Task { await model.save(form) } } }

@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -10,8 +9,8 @@ struct FormView: View {
     @Bindable var form: CardForm
     @FocusState private var spot: Spot?
     @State private var leaving = false
-    @State private var choosing = false
-    @State private var chosen: PhotosPickerItem?
+    @State private var library = SystemPanel()
+    @State private var files = SystemPanel()
     @State private var picked: CardForm.Shot.ID?      // the picture whose choices are open
     private static let bottom = "bottom", photos = "photos"
     // As it is in the vault, and not as it is being typed, with what the form has seen of it
@@ -83,37 +82,20 @@ struct FormView: View {
         .question(form.isNew ? "Discard this \(kind.thing)?" : "Discard your changes?","Nothing has been saved yet.",shown:$leaving,stay:"Keep Editing",go:"Discard") { model.form = nil }
         .fullScreenCover(isPresented:Binding(get:{ form.cutting != nil && form.scan == nil },set:{ if !$0 { form.cutting = nil } })) { CutView(form:form).tint(Theme.accent) }
         .fullScreenCover(item:Binding(get:{ form.scan },set:{ if $0 == nil { model.endScan(form) } })) { ScanView(form:form,scan:$0).tint(Theme.accent) }
-        .fileImporter(isPresented:$choosing,allowedContentTypes:[.item]) { answer in
+        .choosesFile($files,[.item]) { answer in
             guard case .success(let file) = answer else { return }
-            arrive { try Incoming.any(file) }
+            bring { try Incoming.any(file) }
         }
         // As data only: asked for a file, the picker would put one into the app's folder.
-        .onChange(of:chosen) { _,item in
-            guard let item = item else { return }
-            chosen = nil
-            load { try await Incoming.library(item) }
-        }
+        .choosesPhoto($library) { item in bring { .picture(try await Incoming.library(item)) } }
     }
-    private func load(_ read: @escaping @Sendable () async throws -> Data) {
-        Task {
-            do { await model.cut(try await read(),into:form) } catch { form.problem = error.localizedDescription }
-        }
-    }
-    // A picture or a file, from Files, the clipboard or a drop.
-    private func arrive(_ read: @escaping @Sendable () async throws -> Arriving) {
-        Task {
-            do { await model.arrive(try await read(),into:form) } catch { form.problem = error.localizedDescription }
-        }
-    }
+    // A picture or a file, from Photos, Files or the clipboard.
+    private func bring(_ read: @escaping @Sendable () async throws -> Arriving) { Task { await model.bring(into:form,[read]) } }
     // Dropped onto the form, on the iPad from another app. One at a time, each as it would come from Files.
     private func dropped(_ given: [NSItemProvider]) -> Bool {
         guard !form.busy, !given.isEmpty else { return false }
-        Task {
-            for one in given where model.form === form {
-                do { await model.arrive(try await Incoming.provided([one]),into:form) } catch { form.problem = error.localizedDescription }
-                while (form.cutting != nil || form.reading) && model.form === form { try? await Task.sleep(for:.milliseconds(200)) }       // a picture is cut first
-            }
-        }
+        let reads = given.map { one in { @Sendable in try await Incoming.provided([one]) } }
+        Task { await model.bring(into:form,reads) }
         return true
     }
 
@@ -144,7 +126,7 @@ struct FormView: View {
     private var pictures: some View {
         VStack(alignment:.leading,spacing:0) {
             Text("Pictures & files").sectionTitle()
-            FormPictures(form:form,picked:$picked,chosen:$chosen,file:{ spot = nil; choosing = true },paste:{ copied in arrive { try await Incoming.provided(copied) } }) { spot = nil }
+            FormPictures(form:form,picked:$picked,photo:{ spot = nil; library.show(model) },file:{ spot = nil; files.show(model) },paste:{ copied in bring { try await Incoming.provided(copied) } }) { spot = nil }
         }
         .id(Self.photos)
     }

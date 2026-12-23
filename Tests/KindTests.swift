@@ -60,7 +60,12 @@ enum KindTests { @MainActor static func run() async {
         await model.reveal(.pin,of:card); try expect(model.revealed == nil,"shown without its page in front")
         model.path = [card.id]; model.toggleCover(card.id); try expect(model.revealed == nil,"Show shows the PIN without Face ID")
         await model.reveal(.pin,of:card); try expect(model.revealed == Revealed(item:card.id,field:.pin,left:10),"not shown after Face ID: \(String(describing:model.revealed))")
-        try await Task.sleep(for:.milliseconds(1150)); try expect(model.revealed?.left == 9,"the clock does not run: \(String(describing:model.revealed))")
+        // The first tick itself, however slow this Mac is: a second later, and one less.
+        let shown = ContinuousClock.now
+        nonisolated(unsafe) var ticked: Revealed??, app = model
+        withObservationTracking { _ = app.revealed } onChange: { Task { @MainActor in ticked = .some(app.revealed) } }
+        for _ in 0..<4000 where ticked == nil { try await Task.sleep(for:.milliseconds(5)) }
+        try expect(ticked??.left == 9 && ContinuousClock.now-shown >= .milliseconds(950),"the clock does not run: \(String(describing:ticked)) after \(ContinuousClock.now-shown)")
         await model.reveal(.pin,of:card); try expect(model.revealed == nil,"a second touch does not cover it")
         await model.reveal(.pin,of:card); model.lock(); try expect(model.revealed == nil,"it stays shown after a lock")
         await model.unlock(); model.path = [card.id]; await model.reveal(.pin,of:card); model.path = []; try expect(model.revealed == nil,"it stays shown when the page goes")
