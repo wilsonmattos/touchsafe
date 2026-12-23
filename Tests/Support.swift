@@ -17,6 +17,7 @@ final class UserDefaults: @unchecked Sendable {
     func removeObject(forKey key: String) { set(nil,forKey:key) }
     func string(forKey key: String) -> String? { object(forKey:key) as? String }
     func bool(forKey key: String) -> Bool { object(forKey:key) as? Bool ?? false }
+    func stringArray(forKey key: String) -> [String]? { object(forKey:key) as? [String] }
 }
 
 struct Failed: Error { let message: String }
@@ -37,6 +38,28 @@ func refuses(_ message: String,_ body: () async throws -> Void) async throws {
     Checks.begins(name)
     do { try await body(); Checks.passed += 1; print("ok    ",name) }
     catch { Checks.failed += 1; print("FAILED",name,"-",(error as? Failed)?.message ?? error.localizedDescription) }
+}
+// A test that waits for good must fail, not hang: 5 minutes for each, however many there are, and 25 for a whole run on the Mac,
+// 35 for the logic tests, which are many more. A hosted Mac is several times slower than a desk's, and GitHub ends the job
+// after 90. Both programs start it, see Tests/Mac/Offscreen.swift and test.sh.
+final class TimeLimit: @unchecked Sendable {
+    static let each = 300.0, whole = 1500.0
+    private let lock = NSLock()
+    private var name = "the start", since = ProcessInfo.processInfo.systemUptime
+    @MainActor static func start(whole: Double = TimeLimit.whole) {
+        let limit = TimeLimit(), began = limit.since
+        Checks.begins = { name in limit.lock.withLock { (limit.name,limit.since) = (name,ProcessInfo.processInfo.systemUptime) } }
+        Thread.detachNewThread {
+            while true {
+                Thread.sleep(forTimeInterval:1)
+                let (name,since) = limit.lock.withLock { (limit.name,limit.since) }
+                if let words = over(name,since:since,began:began,now:ProcessInfo.processInfo.systemUptime,whole:whole) { print("FAILED \(words)"); fflush(stdout); exit(1) }
+            }
+        }
+    }
+    static func over(_ name: String,since: Double,began: Double,now: Double,whole: Double = TimeLimit.whole) -> String? {
+        now-since > each ? "a test did not finish in 5 minutes: \(name)" : now-began > whole ? "the tests did not finish in \(Int(whole/60)) minutes" : nil
+    }
 }
 // The recognizer of the device. On a busy Mac the system can take minutes to get it ready for a new program.
 let vision = VisionTextReader()

@@ -38,7 +38,20 @@ extension VaultBody {
     // every device empties its own Trash only.
     static let born = 1_797_552_000         // 2026-12-18. No deletion is older than the app
     static let days30 = 30*86_400
-    func settled(now: Int,before old: VaultBody) -> VaultBody {
+    func settled(now: Int,before old: VaultBody) -> VaultBody { apart.timed(now:now,before:old) }
+    // A picture that waited in the Trash in an item of its own, see gaining, and that came into the item it belongs to: it stays
+    // there, and goes from the one in the Trash. So Delete for Good of that one takes nothing from the other. Only when that item
+    // still has it: one whose days are over there has nothing left of it.
+    private var apart: VaultBody {
+        var records: [UUID:Int] = [:]
+        for item in items { for photo in item.photos { records[photo.id,default:0] += 1 } }
+        guard records.values.contains(where:{ $0 > 1 }) else { return self }
+        var next = self
+        let listed = Set(items.filter { $0.standing == .list }.flatMap(\.photos).filter { $0.file != nil }.map(\.id))
+        for i in items.indices where items[i].standing == .trash { next.items[i].photos.removeAll { records[$0.id]! > 1 && listed.contains($0.id) } }
+        return next
+    }
+    private func timed(now: Int,before old: VaultBody) -> VaultBody {
         var next = self
         let hadItems = Set(old.items.filter { !$0.words.isEmpty }.map(\.id)), hadPhotos = old.held
         func over(_ id: UUID,_ versions: [Change],_ had: Bool) -> Bool {

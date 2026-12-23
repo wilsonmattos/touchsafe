@@ -6,8 +6,8 @@ import Foundation
 //     labels: { device: { name, count } }, removed: [ { device, by: { device, count }, seen } ],
 //     items: [ { id, text: [change], place: [change], answered: [[photo ID]],
 //                photos: [ { id, key, size, width, height, added, was: [photo ID], state: [change] } ] } ],
-//     own: { since, unsent, damaged, earlier, unclean, account, secret, earlierSecrets, told, changedFrom, inCloud, gone, erasing } }
-//   change = { device, count, seen, left: [ { device, count } ], value }
+//     own: { since, unsent, damaged, earlier, unclean, account, secret, earlierSecrets, readOnly, told, changedFrom, inCloud, gone, erasing } }
+//   change = { device, count, seen, left: [ { device, count } ], value, copies: [ { device, count } ] }
 //   text   value = { kind, title, fields: { name: … } }
 //   place  value = { place: "list" }, { place: "trash", deleted: <seconds since 1970> } or { place: "good" }
 //   photo  value = the same as a place, and { side, wanted: { device, count } }
@@ -65,6 +65,9 @@ struct Change: Equatable, Sendable {
     var left: Set<Mark> = []
     var value: [String:JSON]
     var rest: [String:JSON] = [:]
+    // The changes that this one is a copy of, word for word: it came with Get My Items and nobody has touched it since. It
+    // gives way to them, and to whatever took their place. Only until this device is in an iCloud again, see VaultBody.settledIn.
+    var copies: Set<Mark> = []
 
     // A place from a newer version counts as the list: nothing is ever hidden because it is strange.
     var place: Standing { switch value["place"]?.string { case "trash": .trash; case "good": .gone; default: .list } }
@@ -73,6 +76,10 @@ struct Change: Equatable, Sendable {
     var wanted: Mark? { value["wanted"].flatMap(Mark.init) }
     var bare: Change { var bare = self; (bare.value,bare.rest) = ([:],[:]); return bare }
     func decided(_ other: Mark) -> Bool { other != mark && seen.covers(other) && !left.contains(other) }
+    // Two copies of the same change stay beside each other: neither knew more than the other.
+    func decided(_ other: Change) -> Bool {
+        decided(other.mark) || copies.isDisjoint(with:other.copies) && other.copies.contains { $0 == mark || decided($0) }
+    }
 }
 
 // When and where a photo came in. This never changes, whatever happens to the photo later.
@@ -139,8 +146,8 @@ struct Record: Equatable, Sendable {
         guard place.allSatisfy({ $0.place != .list }) else { return .list }
         let text = text.standing                // older words that came back from another device are no change
         let own = Set(place.map(\.mark))        // Delete for Good marks the photos too
-        let others = (text+photos.flatMap(\.state)).map(\.mark).filter { !own.contains($0) }
-        func known(to deletions: [Change]) -> Bool { !deletions.isEmpty && others.allSatisfy { mark in deletions.contains { $0.decided(mark) } } }
+        let others = (text+photos.flatMap(\.state)).filter { !own.contains($0.mark) }
+        func known(to deletions: [Change]) -> Bool { !deletions.isEmpty && others.allSatisfy { one in deletions.contains { $0.decided(one) } } }
         return !known(to:place) ? .list : known(to:place.filter { $0.place == .gone }) ? .gone : .trash
     }
     var inTrash: Bool { standing == .trash }
@@ -194,7 +201,9 @@ struct Shown: Hashable, Sendable {
 extension [Change] {
     var newest: Change? { self.max { $0.mark < $1.mark } }
     // Those that no other one decided about.
-    var standing: [Change] { filter { one in !contains { $0.decided(one.mark) } } }
+    var standing: [Change] { filter { one in !contains { $0.decided(one) } } }
+    // All that these and the ones before them knew
+    var known: Seen { reduce(into:[:]) { $0.merge($1.seen.merging([$1.mark.device:$1.mark.count],uniquingKeysWith:Swift.max),uniquingKeysWith:Swift.max) } }
     // One order for everybody, so that the same versions are the same list on every device.
     var ordered: [Change] { sorted { $0.mark != $1.mark ? $0.mark < $1.mark : $0.json.line < $1.json.line } }
 }
@@ -210,13 +219,21 @@ struct Own: Equatable, Sendable {
                                         // before that, for example with iCloud off. False does not say that they are clean
     var account: Data?                  // the Apple Account whose iCloud the person chose for this vault
     var secret: CloudSecret?            // what locks the files there. nil: iCloud is off on this device
-    var earlierSecrets: [CloudSecret] = []      // what locked daily copies of this device that were not written again yet
+    var earlierSecrets: [CloudSecret] = []      // the ones before it, in their order. They stay for good, for files that come late
+    // Salts of those that are over: every file had a later one, see cleanCopies. Somebody may have seen such a key, so a file
+    // that it locks has no say anymore. Only what is missing here is brought from it, see Sight.File.earlier.
+    var readOnly: Set<Data> = []
     var told = false                    // the person said that the Recovery Key is kept somewhere else
     var changedFrom: Set<Data> = []     // salts of earlier Recovery Keys that the person changed here. Each gets a note in iCloud, see CloudBox.next
     var inCloud = false                 // this device's file was written to the iCloud it uses, with the Recovery Key it has now
     var gone = false                    // iCloud was turned off here because the iCloud copy was deleted elsewhere, see CloudRound.visitCloud
     var erasing = false                 // Delete the iCloud Copy turned iCloud off here and has not erased everything yet
     var rest: [String:JSON] = [:]
+    // The keys before that still count in full
+    var counting: [CloudSecret] { earlierSecrets.filter { !readOnly.contains($0.salt) } }
+    // The unbroken run of changes that a person made on this device, up to the key it has now: the keys that were changed, the
+    // first one first. Empty when it took the key it has from another device, see CloudRound.visitCloud.
+    var branch: [CloudSecret] { earlierSecrets.reversed().prefix { changedFrom.contains($0.salt) }.reversed() }
 }
 
 struct VaultBody: Equatable, Sendable {
@@ -243,9 +260,12 @@ struct VaultBody: Equatable, Sendable {
     // Without those of a newer version: they can be neither seen nor deleted for good here.
     var trash: [Item] { items.filter { $0.standing == .trash && !$0.words.isEmpty && !$0.isNewer }.map(\.item) }
     func record(_ id: UUID) -> Record? { items.first { $0.id == id } }
-    func photo(_ id: UUID) -> PhotoEntry? {
-        for item in items { if let found = item.photos.first(where:{ $0.id == id }) { return found } }
-        return nil
+    // Where more than one item names it, the one that still has its key, see VaultBody.apart.
+    func photo(_ id: UUID) -> PhotoEntry? { holder(id)?.photos.first { $0.id == id } }
+    func holder(_ photo: UUID) -> Record? {
+        var bare: Record?
+        for item in items { if let found = item.photos.first(where:{ $0.id == photo }) { if found.file != nil { return item }; bare = bare ?? item } }
+        return bare
     }
     // Every photo that this vault can still open, in the list or in the Trash.
     var held: Set<UUID> { items.reduce(into:[]) { all,item in for photo in item.photos where photo.file != nil { all.insert(photo.id) } } }
@@ -269,6 +289,7 @@ extension Change {
         seen = try parts.take("seen",Self.seen)
         left = try parts.takeIfThere("left") { Set(try ($0.items ?? []).map { try Mark($0).orUnreadable }) } ?? []
         value = try parts.take("value",\.fields)
+        copies = try parts.takeIfThere("copies") { Set(try ($0.items ?? []).map { try Mark($0).orUnreadable }) } ?? []
         rest = parts.rest
     }
     static func seen(_ json: JSON) throws -> Seen? {
@@ -285,6 +306,7 @@ extension Change {
     var json: JSON {
         var known: [String:JSON] = ["count":.int(mark.count),"device":.id(mark.device),"seen":Self.json(seen),"value":.object(value)]
         if !left.isEmpty { known["left"] = .list(left.sorted().map(\.json)) }
+        if !copies.isEmpty { known["copies"] = .list(copies.sorted().map(\.json)) }
         return .object(rest.merging(known) { $1 })
     }
 }
@@ -393,6 +415,7 @@ extension Own {
         account = try parts.takeIfThere("account",\.data)
         secret = try parts.takeIfThere("secret",CloudSecret.init)
         earlierSecrets = try parts.takeIfThere("earlierSecrets") { $0.items?.compactMap(CloudSecret.init) } ?? []
+        readOnly = Set(try parts.takeIfThere("readOnly") { $0.items?.compactMap(\.data) } ?? [])
         told = try parts.takeIfThere("told") { if case .bool(let value) = $0 { return value } else { return nil } } ?? false
         changedFrom = Set(try parts.takeIfThere("changedFrom") { $0.items?.compactMap(\.data) } ?? [])
         inCloud = try parts.takeIfThere("inCloud") { if case .bool(let value) = $0 { return value } else { return nil } } ?? false
@@ -411,6 +434,7 @@ extension Own {
         if let account { known["account"] = .data(account) }
         if let secret { known["secret"] = secret.json }
         if !earlierSecrets.isEmpty { known["earlierSecrets"] = .list(earlierSecrets.map(\.json)) }
+        if !readOnly.isEmpty { known["readOnly"] = .list(readOnly.sorted { $0.lexicographicallyPrecedes($1) }.map { .data($0) }) }
         if told { known["told"] = .bool(true) }
         if inCloud { known["inCloud"] = .bool(true) }
         if gone { known["gone"] = .bool(true) }

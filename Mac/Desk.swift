@@ -17,9 +17,12 @@ import SwiftUI
     @ObservationIgnored weak var searchField: NSTextField?
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored weak var openPanel: NSSavePanel?
+    @ObservationIgnored private(set) lazy var asks = CameraAsks(self)       // the pictures that a nearby iPhone was asked for
+    @ObservationIgnored var dropped: Notice?                // about one that came too late, until it can be said
+    @ObservationIgnored var picture: ObjectIdentifier?      // the one that was last given to the share menu, see Desk.share
     @ObservationIgnored var quit: () -> Void = {}
     @ObservationIgnored private var waiting: (form: UUID,arriving: Arriving)?      // a picture or file for a new item, until it is known what the item is
-    init(_ model: AppModel) { self.model = model; model.fileErased = { FileSave.erased($0) } }
+    init(_ model: AppModel) { self.model = model; model.fileErased = { FileSave.erased($0); SendOut.erased($0) }; model.locked = { [weak self] in self?.locked() }; _ = asks }
 
     // The list, as it is shown: in three groups, and only what fits the search.
     static let groups = Kind.listGroups
@@ -30,8 +33,8 @@ import SwiftUI
 
     // What is in front of the list and the page. Nothing behind it gets a key or a click.
     enum Front { case nothing, cover, notice, opening, question, sharing, people, viewer, cloud, settings, form }
-    var front: Front {
-        if model.showsCover { return .cover }
+    var front: Front { model.showsCover ? .cover : behindCover }
+    var behindCover: Front {
         if model.notice != nil { return .notice }
         if model.opensFile { return .opening }          // "Opening the file securely…": no key reaches the list behind it
         if leaving != nil || model.bin.question != nil || model.desk.question != nil { return .question }
@@ -161,13 +164,16 @@ import SwiftUI
         case .item(let id): model.path = [id]; model.edit(id)
         case .new: model.add(nil)
         }
-        guard let form = model.form else { return }
+        if let form = model.form { await take(into:form,read) }
+    }
+    func take(into form: CardForm,_ read: @escaping @Sendable () async throws -> Arriving) async {
         waiting = nil
-        do {
-            let arriving = try await read()
-            guard model.form === form else { return }       // closed, or locked without any work in it
-            if form.picksKind { waiting = (form.id,arriving) } else { await model.arrive(arriving,into:form) }
-        } catch { if model.form === form { form.problem = error.localizedDescription } }
+        // Locked while it is read, or before anybody said what it is: it is dropped, and the form says so.
+        await model.bring(into:form,[read],waits:{ [weak self] arriving in
+            guard form.picksKind else { return false }
+            self?.waiting = (form.id,arriving)
+            return true
+        })
     }
 
     // Once it is said what it is, the picture or file follows.
@@ -177,11 +183,14 @@ import SwiftUI
         Task { await model.arrive(next.arriving,into:form) }
     }
 
-    // Emptied with everything else when the app locks.
-    func locked() {
+    // Emptied with everything else at every lock (AppModel.locked).
+    private func locked() {
         search.clear(); target = nil; rows = [:]
-        if waiting != nil { waiting = nil; model.form = nil }       // nothing was said about it yet
+        if waiting != nil { waiting = nil; model.form?.problem = CardForm.dropped }     // nothing was said about it yet
         if leaving == .form { leaving = nil }
+        SafeCopy.lock()
+        SendOut.lock()
         openPanel?.cancel(nil)
+        openPanel = nil
     }
 }

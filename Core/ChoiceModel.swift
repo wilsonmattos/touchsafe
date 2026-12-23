@@ -18,16 +18,14 @@ extension AppModel {
     }
     // `question` is the one that was on the screen. What arrived since then is not decided about.
     func finishChoice(_ question: Question) async {
-        guard let session = session, !choice.busy, let answer = question.answer(choice.picks) else { return }
+        guard let here, !choice.busy, let answer = question.answer(choice.picks) else { return }
         choice.busy = true
-        let turn = visit, done = phone.keepRunning("Choosing")
+        let done = phone.keepRunning("Choosing")
         defer { choice.busy = false; done() }
         do {
-            let list = try await session.choose(question,answer), trash = await session.trash()
-            guard turn == visit else { return }
+            let list = try await here.session.choose(question,answer), trash = await here.session.trash()
             let title = item(question.item)?.shownTitle ?? ""
-            show(list)
-            bin.show(trash)
+            guard show(list,trash,readIn:here) else { return }
             phone.feel(.done)
             if answer == .delete, item(question.item)?.question == nil {
                 path = []
@@ -38,7 +36,7 @@ extension AppModel {
             }
             syncNow()
         } catch {
-            guard turn == visit else { return }
+            guard holds(here) else { return }
             notice = Notice(title:"Nothing was changed",text:error is LockProblem ? "Try again." : error.localizedDescription)
             phone.feel(.warning)
         }

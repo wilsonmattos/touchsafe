@@ -13,10 +13,14 @@ final class Packet: Equatable, Sendable {
     static func == (a: Packet,b: Packet) -> Bool { a === b }
     // It offers data and no file. An app that insists on a file gets one that the system makes
     // for that app, in a place of the system's choosing.
-    var provider: NSItemProvider {
-        let item = NSItemProvider()
+    var provider: NSItemProvider { provider(while:{ true }) }
+    // `may`: asked when somebody takes the picture, which can be long after it was offered. `item`: the empty one it goes into.
+    func provider(while may: @escaping @Sendable () -> Bool,in item: NSItemProvider = NSItemProvider()) -> NSItemProvider {
         item.suggestedName = name
-        item.registerDataRepresentation(forTypeIdentifier:UTType.jpeg.identifier,visibility:.all) { [jpeg] answer in answer(jpeg,nil); return nil }
+        item.registerDataRepresentation(forTypeIdentifier:UTType.jpeg.identifier,visibility:.all) { [jpeg] answer in
+            if may() { answer(jpeg,nil) } else { answer(nil,CocoaError(.userCancelled)) }
+            return nil
+        }
         return item
     }
 }
@@ -50,6 +54,67 @@ enum Remembered {
     static var removedHere: Bool {
         get { UserDefaults.standard.bool(forKey:"removedHere") }
         set { UserDefaults.standard.set(newValue,forKey:"removedHere") }
+    }
+    // Save as File… on the Mac is writing a file right now, see SafeCopy.
+    static var copyRuns: Bool {
+        get { UserDefaults.standard.bool(forKey:"copyRuns") }
+        set { UserDefaults.standard.set(newValue,forKey:"copyRuns") }
+    }
+    // The app ended before such a copy did, and nobody has been told yet.
+    static var copyCut: Bool {
+        get { UserDefaults.standard.bool(forKey:"copyCut") }
+        set { UserDefaults.standard.set(newValue,forKey:"copyCut") }
+    }
+    // Where such a copy lies until it is whole: a folder of its own in one that macOS gives for it, on the drive of its place. When the app ends
+    // in the middle it would stay there, in the clear for a picture or a file, so the next start erases it.
+    private static let folders = "copyFolders", folderLock = NSLock()
+    static func copyFolder(_ folder: URL,isThere: Bool) {
+        folderLock.withLock {
+            let others = (UserDefaults.standard.stringArray(forKey:folders) ?? []).filter { $0 != folder.path }
+            UserDefaults.standard.set(isThere ? others+[folder.path] : others,forKey:folders)
+        }
+    }
+    // Its name, which is never given twice: only a folder that the app made itself is ever erased, whatever the settings say.
+    private static let copyPrefix = "TouchSafe-copy-"
+    static func newCopyName() -> String { copyPrefix+UUID().uuidString }
+    // At the start, away from the main thread: the drive can be a server that hangs, and the start waits for none. Which ones is
+    // settled before this returns, so a copy that begins after it is never among them. Each drive by itself: one that hangs
+    // holds up no other.
+    static func eraseCopyFolders() {
+        let paths = folderLock.withLock { UserDefaults.standard.stringArray(forKey:folders) ?? [] }
+        for (drive,paths) in Dictionary(grouping:paths,by:drive) {
+            let done = folderLock.withLock { () -> DispatchGroup in let done = erasing[drive] ?? DispatchGroup(); erasing[drive] = done; return done }
+            DispatchQueue.global(qos:.userInitiated).async(group:done) { for path in paths { eraseCopyFolder(URL(fileURLWithPath:path,isDirectory:true)) } }
+        }
+    }
+    // Before something is written in a place, on the thread that writes it: until what an earlier start left on its drive is gone.
+    static func waitForErased(beside place: URL) { folderLock.withLock { erasing[drive(place.path)] }?.wait() }
+    nonisolated(unsafe) private static var erasing: [String:DispatchGroup] = [:]        // under folderLock
+    private static func drive(_ path: String) -> String {
+        let parts = path.split(separator:"/")
+        return parts.first == "Volumes" && parts.count > 1 ? "/Volumes/"+parts[1] : "/"
+    }
+    #if TESTING
+    nonisolated(unsafe) static var eraseHangs: (@Sendable (URL) -> Void)?      // a drive that takes its time, see T-767
+    #endif
+    // Forgotten only once it is gone. When it cannot be erased, or its drive is not there now, the next start tries again.
+    static func eraseCopyFolder(_ folder: URL) {
+        #if TESTING
+        eraseHangs?(folder)
+        #endif
+        let name = folder.lastPathComponent
+        guard name.hasPrefix(copyPrefix), UUID(uuidString:String(name.dropFirst(copyPrefix.count))) != nil else { copyFolder(folder,isThere:false); return }
+        try? FileManager.default.removeItem(at:folder)
+        var facts = stat()
+        guard lstat(folder.path,&facts) != 0, errno == ENOENT else { return }
+        if lstat(drive(folder.path),&facts) != 0 { return }
+        rmdir(folder.deletingLastPathComponent().path)           // that of macOS around it, which goes only when it is empty
+        copyFolder(folder,isThere:false)
+    }
+    // The iCloud copy was deleted elsewhere, and the page that says so was shown.
+    static var toldGone: Bool {
+        get { UserDefaults.standard.bool(forKey:"toldGone") }
+        set { UserDefaults.standard.set(newValue,forKey:"toldGone") }
     }
     // That a shared picture is out of our hands has been said.
     static var toldSharing: Bool {

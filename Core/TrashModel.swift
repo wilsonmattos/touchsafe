@@ -11,7 +11,7 @@ import Observation
     var offer: Offer?
     fileprivate(set) var busy = false
     func clear() { (trash,question,offer) = (Trash(),nil,nil) }
-    func show(_ new: Trash) { trash = new }
+    func show(_ new: Trash,_ key: ShowKey) { trash = new }        // only through AppModel.show
 }
 
 extension AppModel {
@@ -53,20 +53,18 @@ extension AppModel {
         say("\(offer.title) is back")
     }
     private func change(_ change: TrashChange) async -> Bool {
-        guard let session = session, !bin.busy else { return false }
+        guard let here, !bin.busy else { return false }
         bin.busy = true
-        let turn = visit, done = phone.keepRunning("Trash")
+        let done = phone.keepRunning("Trash")
         defer { bin.busy = false; done() }
         do {
-            let list = try await session.change(change), trash = await session.trash()
-            guard turn == visit else { return false }
-            show(list)
-            bin.trash = trash
+            let list = try await here.session.change(change), trash = await here.session.trash()
+            guard show(list,trash,readIn:here) else { return false }
             syncNow()
             phone.feel(.done)
             return true
         } catch {
-            guard turn == visit else { return false }
+            guard holds(here) else { return false }
             notice = Notice(title:"Nothing was changed",text:error is LockProblem ? "Try again." : error.localizedDescription)
             phone.feel(.warning)
             return false

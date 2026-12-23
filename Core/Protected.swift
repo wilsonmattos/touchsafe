@@ -30,7 +30,7 @@ extension AppModel {
         let turn = visit
         asking += 1                     // a step at work, see stepRuns
         defer { asking -= 1 }
-        do { try await services.vault.confirm(reason.text) } catch {
+        do { try await ask(reason) } catch {
             let problem = error as? LockProblem
             if turn == visit, isOpen, problem != .canceled {
                 say(problem == .newFace ? LockProblem.newFaceDuringVisit(unlockName,nothing) : "\(unlockName) did not confirm it. \(nothing)")

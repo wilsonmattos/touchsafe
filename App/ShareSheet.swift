@@ -27,6 +27,9 @@ struct ShareAnchor: UIViewControllerRepresentable {
         keeper.handing = handing
         keeper.close()
         guard let handing else { return }
+        // The system may report after a lock: then nothing is copied, and what is shared by then stays open.
+        let asked = SystemPanel(model), ended = done
+        let done: @MainActor () -> Void = { [model] in asked.answer(model) { ended() } }
         Task { @MainActor in
             // Not while SwiftUI is still drawing or another page is still moving.
             for _ in 0..<20 where place.view.window == nil || place.transitionCoordinator != nil || Self.top(of:place)?.isBeingDismissed == true {
@@ -34,7 +37,7 @@ struct ShareAnchor: UIViewControllerRepresentable {
             }
             guard keeper.handing == handing else { return }
             guard place.view.window != nil else { done(); return }
-            let sheet = Self.sheet(handing,done) { [model] in model.copyPicture($0) }
+            let sheet = Self.sheet(handing,done) { [model] jpeg in asked.answer(model) { model.copyPicture(jpeg) } }
             // Only the iPad shows the sheet as a popover. On the iPhone a source view has been reported to stop the
             // handler from being called on iOS 26.
             if place.traitCollection.userInterfaceIdiom == .pad {
@@ -60,18 +63,19 @@ struct ShareAnchor: UIViewControllerRepresentable {
         switch handing {
         case .picture(let packet): return sheet(packet,done,keep)
         case .file(let file):
-            // Under its own name. Copy would leave the whole file on the clipboard for good, and Save Image would put a
-            // picture into the photo library, so neither is offered. Save to Files stays.
-            let sheet = UIActivityViewController(activityItems:[file.url],applicationActivities:nil)
-            sheet.excludedActivityTypes = [.copyToPasteboard,.saveToCameraRoll,Handed.sharedAlbum,.addToReadingList,.assignToContact]
+            // Under its own name. Copy would leave the whole file on the clipboard for good, so it is not offered. Save to Files
+            // and, for a file that is a picture, Save Image stay: the person chooses.
+            let sheet = UIActivityViewController(activityItems:[HandedFile(file.url)],applicationActivities:nil)
+            sheet.excludedActivityTypes = [.copyToPasteboard,.addToReadingList,.assignToContact]
             sheet.completionWithItemsHandler = { _,_,_,_ in done() }
             return sheet
         }
     }
     private static func sheet(_ packet: Packet,_ done: @escaping @MainActor () -> Void,_ keep: @escaping @MainActor (Data) -> Void) -> UIActivityViewController {
         let sheet = UIActivityViewController(activityItems:[Handed(packet)],applicationActivities:nil)
-        // Save Image would put it into the photo library. Copy stays, but see below.
-        sheet.excludedActivityTypes = [.saveToCameraRoll,Handed.sharedAlbum]
+        // Save Image and shared albums are offered (decided on 2026-12-22): the person chooses. iOS asks once whether TouchSafe may
+        // add to the photo library, with the words of NSPhotoLibraryAddUsageDescription. Copy stays, but see below.
+        sheet.excludedActivityTypes = [.addToReadingList,.assignToContact]
         sheet.completionWithItemsHandler = { type,finished,_,_ in
             // The system's Copy would stay for good. Put in its place: it reaches nearby devices like a copied number, and is gone in 30 seconds.
             if finished, type == .copyToPasteboard { MainActor.assumeIsolated { keep(packet.jpeg) } }
@@ -81,7 +85,6 @@ struct ShareAnchor: UIViewControllerRepresentable {
     }
     // What the sheet gets: the picture as data, and a title.
     private final class Handed: NSObject, UIActivityItemSource {
-        static let sharedAlbum = UIActivity.ActivityType("com.apple.mobileslideshow.StreamShareService")
         let packet: Packet, mark: UIImage?
         // The app's sign, not the picture: the sheet lies open on the screen.
         @MainActor init(_ packet: Packet) {
@@ -90,12 +93,30 @@ struct ShareAnchor: UIViewControllerRepresentable {
             self.packet = packet; mark = drawing.uiImage
         }
         func activityViewControllerPlaceholderItem(_ sheet: UIActivityViewController) -> Any { packet.provider }
-        func activityViewController(_ sheet: UIActivityViewController,itemForActivityType type: UIActivity.ActivityType?) -> Any? { type == Self.sharedAlbum ? nil : packet.provider }
+        func activityViewController(_ sheet: UIActivityViewController,itemForActivityType type: UIActivity.ActivityType?) -> Any? { packet.provider }
         func activityViewController(_ sheet: UIActivityViewController,subjectForActivityType type: UIActivity.ActivityType?) -> String { packet.name }
         func activityViewController(_ sheet: UIActivityViewController,dataTypeIdentifierForActivityType type: UIActivity.ActivityType?) -> String { UTType.jpeg.identifier }
         func activityViewControllerLinkMetadata(_ sheet: UIActivityViewController) -> LPLinkMetadata? {
             let words = LPLinkMetadata()
-            words.title = packet.name
+            words.title = "Picture from TouchSafe"
+            if let image = mark { words.iconProvider = NSItemProvider(object:image) }
+            return words
+        }
+    }
+    // A file by its address, with the app's sign and plain words at the top of the sheet: iOS would draw its first page there.
+    private final class HandedFile: NSObject, UIActivityItemSource {
+        let url: URL, mark: UIImage?
+        @MainActor init(_ url: URL) {
+            let drawing = ImageRenderer(content:AppMark(size:120))
+            drawing.scale = 2
+            self.url = url; mark = drawing.uiImage
+        }
+        func activityViewControllerPlaceholderItem(_ sheet: UIActivityViewController) -> Any { url }
+        func activityViewController(_ sheet: UIActivityViewController,itemForActivityType type: UIActivity.ActivityType?) -> Any? { url }
+        func activityViewController(_ sheet: UIActivityViewController,subjectForActivityType type: UIActivity.ActivityType?) -> String { url.lastPathComponent }
+        func activityViewControllerLinkMetadata(_ sheet: UIActivityViewController) -> LPLinkMetadata? {
+            let words = LPLinkMetadata()
+            words.title = "File from TouchSafe"
             if let image = mark { words.iconProvider = NSItemProvider(object:image) }
             return words
         }

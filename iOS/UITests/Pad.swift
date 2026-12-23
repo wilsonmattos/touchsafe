@@ -39,6 +39,19 @@ final class Pad: Hands {
             open(scenario,screen,big+["-look","dark"]); walk("\(scenario)-\(screen)")
         }
     }
+    // T-785: a question is 480 points wide in standard letters, and grows with the letters as far as there is room.
+    func testPadQuestion() {
+        for (name,more,least,most) in [("standard",[],480.0,480.0),("largest",big,700,760)] as [(String,[String],Double,Double)] {
+            for (turned,way) in [("upright",UIDeviceOrientation.portrait),("side",.landscapeLeft)] {
+                for look in ["light","dark"] {
+                    sky("on","off",more+["-look",look]); turn(way); let stay = app.buttons["Leave It On"].firstMatch; wait(stay,"the question"); sleep(1); keep("\(name)-\(turned)-\(look)")
+                    let wide = stay.frame.width+32         // each of its buttons has a row of its own
+                    XCTAssert(wide >= least-1 && wide <= most+1,"\(name), \(turned): \(wide) points wide")
+                    XCTAssert(app.frame.contains(stay.frame.insetBy(dx:-16,dy:0)),"\(name), \(turned): out of the screen")
+                }
+            }
+        }
+    }
     func testPadCover() throws {
         open(); wait(row("Harbor Bank"),"the list"); sleep(1); let list = try read(); XCTAssert(list.contains("Northwind") && list.contains("Juniper"),"the reader sees nothing")
         switcher(); keep("switcher"); let seen = try read()

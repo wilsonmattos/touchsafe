@@ -11,6 +11,7 @@ private final class Sheeted: VaultService, @unchecked Sendable {
     var refusal: LockProblem?
     var asked: [String] = []
     weak var model: AppModel?
+    @MainActor var left = 0             // how often the app still comes or goes for the questions asked so far
     var exists: Bool { inner.exists }
     var unlockName: String { "Face ID" }
     func open(_ reason: String) async throws -> any VaultSession { try await inner.open(reason) }
@@ -22,8 +23,14 @@ private final class Sheeted: VaultService, @unchecked Sendable {
     func stillKnown() async throws {}
     func confirm(_ reason: String) async throws {
         asked.append(reason)
-        await DemoFaceSheet.play(steps) { [weak self] in self?.model?.moved(to:$0) }
+        await MainActor.run { left += steps.filter { if case .scene = $0 { return true } else { return false } }.count }
+        await DemoFaceSheet.play(steps) { [weak self] in self?.model?.moved(to:$0); self?.left -= 1 }
         if let refusal { throw refusal }
+    }
+    // Until all of the sheet has come and gone, in the order "after" that is after the answer.
+    @MainActor func played(_ name: String) async throws {
+        for _ in 0..<4000 { if left == 0 { return }; try await Task.sleep(for:.milliseconds(5)) }
+        throw Failed(message:"\(name): the sheet never went")
     }
 }
 
@@ -51,8 +58,9 @@ enum FaceSheetTests { @MainActor static func run() async {
             guard let card = model.item(Demo.harbor.id) else { throw Failed(message:"no card") }
             vault.steps = steps; model.path = [card.id]
             await model.reveal(.pin,of:card)
-            try expect(model.isRevealed(.pin,of:card.id) && !model.showsCover,"\(name): not shown after the yes, cover \(model.showsCover)")
-            try await Task.sleep(for:.seconds(name == "after" ? 0.8 : 0.1))      // after: the sheet comes and goes after the answer
+            // A sheet that comes only after the answer covers the app for a moment, and no other does.
+            try expect(model.isRevealed(.pin,of:card.id) && (!model.showsCover || name == "after" && vault.left > 0),"\(name): not shown after the yes, cover \(model.showsCover)")
+            try await vault.played(name)
             try expect(model.isRevealed(.pin,of:card.id) && !model.showsCover,"\(name): the sheet took it away: \(String(describing:model.revealed))")
             try expect(vault.asked == [Ask.showPIN.text],"\(name): asked \(vault.asked)")
             model.lock()
@@ -66,12 +74,14 @@ enum FaceSheetTests { @MainActor static func run() async {
             vault.steps = steps
             model.path = [ssn.id]; await model.reveal(.ssn,of:ssn)
             try expect(model.isRevealed(.ssn,of:ssn.id) && model.unveils(ssn),"\(name): the number is not shown")
+            try await vault.played(name)                // a person looks before the next touch
             model.path = []; model.path = [ssn.id]
             await model.copyProtected(.ssn,of:ssn)
             try expect(copies.texts == ["912345678"] && copies.reach == [.nearbyDevices],"\(name): copied \(copies.texts) \(copies.reach)")
             try expect(model.banner?.text == "Copied. Gone from the clipboard in 30 seconds.","\(name): the words \(model.banner?.text ?? "none")")
+            try await vault.played(name)
             model.path = [other.id]; await model.reveal(.pin,of:other)
-            if name == "after" { try await Task.sleep(for:.seconds(0.8)) }
+            try await vault.played(name)
             try expect(model.isRevealed(.pin,of:other.id),"\(name): the PIN of the ID card is not shown")
             model.lock()
         }

@@ -38,8 +38,8 @@ struct BackupView: View {
     private enum Spot { case one, two }
     @Environment(AppModel.self) private var model
     @FocusState private var spot: Spot?
-    @State private var choosing = false
-    @State private var moving = false
+    @State private var files = SystemPanel()
+    @State private var place = SystemPanel()
     let page: BackupDesk.Page
     var body: some View {
         let desk = model.backup
@@ -63,16 +63,16 @@ struct BackupView: View {
         .scrollDismissesKeyboard(.interactively)
         .paper()
         .safeAreaInset(edge:.bottom,spacing:0) { BottomBar { buttons } }
-        .fileMover(isPresented:$moving,file:desk.file) { model.exportMoved($0) }
-        .fileImporter(isPresented:$choosing,allowedContentTypes:[.data]) { answer in Task { await model.chooseImport(answer) } }
+        .movesFile($place,desk.file) { model.exportMoved($0) }
+        .choosesFile($files,[.data]) { answer in Task { await model.chooseImport(answer) } }
         .onChange(of:desk.problem) { _,problem in
             guard let problem else { return }
             AccessibilityNotification.Announcement(problem).post()
             withAnimation { pages.scrollTo("problem",anchor:.bottom) }      // large letters would leave it below the edge
         }
-        .onChange(of:desk.stage) { spot = nil; if !model.isOpen { (choosing,moving) = (false,false) } }
+        .onChange(of:desk.stage) { spot = nil }
         // A file panel that is open is a step at work: no click-away closes the page under it (AppModel.stepRuns).
-        .onChange(of:choosing || moving) { _,open in desk.picking = open }
+        .onChange(of:files.open || place.open) { _,open in desk.picking = open }
         // A phone that goes to sleep in the middle would lock the app and end the work.
         .onChange(of:desk.isWorking,initial:true) { _,working in UIApplication.shared.isIdleTimerDisabled = working }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false; desk.picking = false }
@@ -86,12 +86,12 @@ struct BackupView: View {
             BigButton("Export",symbol:"lock.doc") { make() }
         case .asking:
             BigButton("Cancel",kind:.plain) { model.closeBackup() }.padKey(.cancelAction,when:desk.password.isEmpty)
-            if desk.source == nil { BigButton("Choose File",symbol:"folder") { desk.problem = nil; choosing = true } }
+            if desk.source == nil { BigButton("Choose File",symbol:"folder") { desk.problem = nil; files.show(model) } }
             else { BigButton("Import",symbol:"square.and.arrow.down") { bring() } }
         case .fetching, .working: BigButton("Cancel",kind:.plain) { model.closeBackup() }
         case .ready:
             BigButton("Cancel",kind:.plain) { model.closeBackup() }
-            BigButton("Save the File",symbol:"folder") { desk.problem = nil; moving = true }
+            BigButton("Save the File",symbol:"folder") { desk.problem = nil; place.show(model) }
         case .stored, .brought: BigButton("Done") { model.closeBackup() }.padKey(.cancelAction)
         }
     }
@@ -137,7 +137,7 @@ struct BackupView: View {
                 }
             }
             .accessibilityLabel("Paste the File Password")
-            BigButton("Choose Another File",symbol:"folder",kind:.plain) { choosing = true }
+            BigButton("Choose Another File",symbol:"folder",kind:.plain) { files.show(model) }
         } else {
             words("Choose a file that TouchSafe exported. What is already here stays as it is.")
         }

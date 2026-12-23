@@ -7,7 +7,11 @@ import Foundation
 // file can ask for another one.
 enum CloudFile {
     static let family = Data("TouchSafe/backup/".utf8), magic = Data("TouchSafe/backup/1\n".utf8)
+    #if TESTING
+    nonisolated(unsafe) static var rounds = 1_200_000      // the random runs about the key make hundreds, see KeySimulation
+    #else
     static let rounds = 1_200_000
+    #endif
     enum Opened { case json(JSON), stranger, newer, broken }      // stranger: another password, or damaged
 
     static func derive(_ password: String,salt: Data) throws -> Data {
@@ -31,8 +35,13 @@ enum CloudFile {
     }
     // The one rule for two passwords: the older one stays. It is a fixed order, so nobody ever changes back.
     static func isOlder(_ salt: Data,than other: Data) -> Bool { salt.lexicographicallyPrecedes(other) }
+    #if TESTING
+    nonisolated(unsafe) static var clock: () -> Date = { Date() }       // the clocks of devices differ, see KeySimulation
+    #else
+    private static let clock: () -> Date = { Date() }
+    #endif
     static func new() throws -> CloudSecret {
-        let password = newPassword(), salt = newSalt()
+        let password = newPassword(), salt = newSalt(clock())
         return CloudSecret(password:password,salt:salt,key:try derive(password,salt:salt))
     }
 
@@ -68,8 +77,15 @@ enum CloudName {
     static func device(_ id: UUID) -> String { "TouchSafe-"+id.uuidString }
     static func photo(_ id: UUID) -> String { "Photos/"+id.uuidString }
     static func copy(_ id: UUID,_ day: String) -> String { "History/"+id.uuidString+"-"+day }
-    // The note that a Recovery Key was changed, named by the salt of the old one, see CloudBox.next.
+    // The note that a Recovery Key was changed, named by the salt of the old one, see CloudBox.note(after:).
     static func keyNote(_ salt: Data) -> String { "Keys/"+salt.map { String(format:"%02x",$0) }.joined() }
+    // The salt that such a name is about. nil: no note, or a double that iCloud made of one.
+    static func keyNote(in name: String) -> Data? {
+        let digits = Array(name.dropFirst(5).utf8)
+        guard name.hasPrefix("Keys/"), digits.count == 64 else { return nil }
+        let bytes = stride(from:0,to:64,by:2).compactMap { UInt8(String(decoding:digits[$0..<$0+2],as:UTF8.self),radix:16) }
+        return bytes.count == 32 ? Data(bytes) : nil
+    }
     static func device(in name: String) -> UUID? { name.hasPrefix("TouchSafe-") ? UUID(uuidString:String(name.dropFirst(10))) : nil }
     // iCloud renames one of two files with the same name, such as "<ID> 2". Both are this photo.
     static func photo(in name: String) -> UUID? { name.hasPrefix("Photos/") ? UUID(uuidString:String(name.dropFirst(7).prefix(36))) : nil }
@@ -78,18 +94,20 @@ enum CloudName {
         return (id,String(name.suffix(10)))
     }
     // A Start Over moves everything into a folder of its own, such as "Set Aside 2026-12-19 15.30.12". Nothing in there is
-    // read as this person's iCloud again, sent to or erased. Only the salt of its device files is looked at, see CloudBox.aside.
+    // read as this person's iCloud again, sent to or erased. Only the salts of its device files and its key notes are looked
+    // at, see CloudBox.past.
     static let asidePrefix = "Set Aside "
-    // What could not go back after a Start Over that did not finish, see CloudBox.putBack. No device looks in there.
+    // What could not go back after a Start Over that did not finish, see CloudBox.putBack. A device looks in there for its own
+    // file, for key notes, and for a picture that is nowhere else. Nothing in there is ever moved or changed.
     static let notBackPrefix = "Not Put Back "
+    // The folder of a Start Over that a name begins with, and the name without it. nil: it is in neither.
+    static func inFolder(_ name: String) -> (folder: String,rest: String)? {
+        guard name.hasPrefix(asidePrefix) || name.hasPrefix(notBackPrefix), let cut = name.firstIndex(of:"/") else { return nil }
+        return (String(name[..<cut]),String(name[name.index(after:cut)...]))
+    }
     static func aside(_ now: Date) -> String {
         let f = form(); f.dateFormat = "yyyy-MM-dd HH.mm.ss"
         return asidePrefix+f.string(from:now)
-    }
-    // A device file in such a folder: "Set Aside 2026-12-19 15.30.12/TouchSafe-<ID>"
-    static func setAside(in name: String) -> UUID? {
-        let parts = name.split(separator:"/",omittingEmptySubsequences:false)
-        return parts.count == 2 && parts[0].hasPrefix(asidePrefix) ? device(in:String(parts[1])) : nil
     }
     // Older systems keep a hidden file in the place of one that is not here: "Photos/.<name>.icloud"
     static func plain(_ name: String) -> String {

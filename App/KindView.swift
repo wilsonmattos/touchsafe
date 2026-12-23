@@ -11,6 +11,7 @@ struct KindView: View {
         ScrollView {
             VStack(alignment:.leading,spacing:0) {
                 Text("What do you want to add?").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader).fixedSize(horizontal:false,vertical:true).padding(.top,24).padding(.bottom,4)
+                if let problem = form.problem { ProblemLabel(problem) }
                 ForEach(Kind.addGroups,id:\.title) { group in
                     Text(group.title).sectionTitle()
                     VStack(spacing:0) {

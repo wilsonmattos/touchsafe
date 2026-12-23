@@ -164,11 +164,14 @@ private struct Messages: ViewModifier {
     }
 }
 
+private enum PanelWidth { static let usual: CGFloat = 480, most: CGFloat = 760 }
+
 // A question or a message over the page. The system's alert has small buttons, and these are as
 // large as everywhere else and at the same place.
 struct Panel<Buttons: View>: View {
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.dynamicTypeSize) private var size
+    @ScaledMetric(relativeTo:.title3) private var grown: CGFloat = PanelWidth.usual        // on an iPad it grows with the letters
     let title: String, text: String, buttons: Buttons
     init(title: String,text: String,@ViewBuilder _ buttons: () -> Buttons) { self.title = title; self.text = text; self.buttons = buttons() }
     var body: some View {
@@ -176,17 +179,17 @@ struct Panel<Buttons: View>: View {
         ZStack(alignment:wide ? .center : .bottom) {
             Color.black.opacity(0.5).ignoresSafeArea().accessibilityHidden(true)
             VStack(spacing:0) {
-                // Clipped, or the words would go on above the edge of the panel.
-                ViewThatFits(in:.vertical) { words; ScrollView { words }.clipped().overlay(alignment:.bottom) { Color.clear.frame(height:0).fade(Theme.panel) } }
+                ViewThatFits(in:.vertical) { words; LongWords(words:words) }
                 Group { if size.isAccessibilitySize { VStack(spacing:10) { buttons } } else { HStack(spacing:12) { buttons } } }
                     .padding(.horizontal,Metrics.gap).padding(.bottom,wide ? Metrics.gap : 12)
             }
-            .frame(maxWidth:wide ? 480 : .infinity)
+            .frame(maxWidth:wide ? min(max(grown,PanelWidth.usual),PanelWidth.most) : .infinity)
             .background {
                 // At the bottom of the phone it goes on to the edge of the screen.
                 UnevenRoundedRectangle(topLeadingRadius:30,bottomLeadingRadius:wide ? 30 : 0,bottomTrailingRadius:wide ? 30 : 0,topTrailingRadius:30,style:.continuous)
                     .fill(Theme.panel).ignoresSafeArea(edges:wide ? [] : .bottom)
             }
+            .padding(.horizontal,wide ? 24 : 0)
         }
         .accessibilityElement(children:.contain)
         .accessibilityAddTraits(.isModal)
@@ -201,6 +204,21 @@ struct Panel<Buttons: View>: View {
         .fixedSize(horizontal:false,vertical:true)
         .frame(maxWidth:.infinity,alignment:.leading)
         .padding(.horizontal,22).padding(.vertical,24)
+    }
+}
+// The words of a question that do not fit. Where they are cut can be an empty line, and then they would look complete: until
+// the end is in view a line below them says that there is more. VoiceOver reads all of them anyway.
+private struct LongWords<Words: View>: View {
+    @State private var more = true
+    let words: Words
+    var body: some View {
+        VStack(spacing:0) {
+            // Clipped, or the words would go on above the edge of the panel.
+            ScrollView { words }.clipped().overlay(alignment:.bottom) { Color.clear.frame(height:0).fade(Theme.panel,shown:more) }
+                .onScrollGeometryChange(for:Bool.self) { $0.visibleRect.maxY < $0.contentSize.height-24 } action: { _,now in more = now }
+            Label("More below",systemImage:"chevron.down").font(.body.weight(.semibold)).foregroundStyle(Theme.accent).lineLimit(1).minimumScaleFactor(0.5)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2).padding(.top,2).padding(.bottom,10).opacity(more ? 1 : 0).accessibilityHidden(true)
+        }
     }
 }
 

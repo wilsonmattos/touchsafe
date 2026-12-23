@@ -44,7 +44,10 @@ import AppKit
     func applicationShouldHandleReopen(_ app: NSApplication,hasVisibleWindows visible: Bool) -> Bool { if !visible { WindowPlace.askLatest(); open() }; return true }
     // Before macOS draws the small window of the Dock.
     func windowWillMiniaturize(_ note: Notification) { watch.left(); window.stage.show(); window.miniwindowImage = NSApp.applicationIconImage }
-    func windowDidDeminiaturize(_ note: Notification) { if NSApp.isActive { watch.back() } }
+    func windowDidDeminiaturize(_ note: Notification) { window.comesBack(); if NSApp.isActive { watch.back() } }
+    func windowWillEnterFullScreen(_ note: Notification) { window.goesFull() }
+    func windowDidExitFullScreen(_ note: Notification) { window.comesBack() }
+    func windowDidFailToEnterFullScreen(_ failed: NSWindow) { window.comesBack() }
     func windowWillClose(_ note: Notification) { watch.left() }
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }

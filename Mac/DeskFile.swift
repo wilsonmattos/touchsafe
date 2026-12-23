@@ -40,57 +40,57 @@ private struct FilePreview: NSViewRepresentable {
     static func dismantleNSView(_ view: QLPreviewView,coordinator: ()) { if view.window != nil { view.close() } }
 }
 
-// The ways out for a file, as for a picture: AirDrop, Messages and Mail get it under its own name, and Save as a File
-// puts a copy where the person chooses. Copy is left out: a whole file would stay on the clipboard for good.
+// A file on its way out, under its own name: the system's share menu, as for a picture, with Save as a File… after its ways. Copy
+// is left out: a whole file would stay on the clipboard for good. The menu opens by itself. Under it, and for as long as another
+// app takes the file, this question stays, because the decrypted copy in the temporary folder goes with it.
 struct FileShareWays: View {
     @Environment(AppModel.self) private var model
     @Environment(Desk.self) private var desk
     let file: OpenedFile
-    @State private var handing = false         // the other app or the save panel has it now
+    @State private var saving = false          // the save panel has it now
     var body: some View {
-        if !handing { panel }
+        // Around the question, not on it: while it is hidden for the save panel, an app that takes the file still reports here.
+        ZStack { if !saving { panel } }
+            .opensMenu { if model.sharing == .file(file) { open() } }
+            .onDisappear { SendOut.drop(file.url) {} }
     }
     private var panel: some View {
         Panel(title:"Share the file",text:file.name) {
             VStack(spacing:10) {
-                ForEach(Handover.ways,id:\.name.rawValue) { way in
-                    if HandOff.can(way.name,[file.url]) {
-                        BigButton(way.title,symbol:way.symbol) { handing = true; Handover.now.send(file,by:way.name,from:desk.window) { model.sharing = nil } }
-                    }
-                }
-                BigButton("Save as a File",symbol:"folder") { handing = true; desk.saveFile(file) }
+                BigButton(PeopleWords.chooseWay,symbol:"square.and.arrow.up") { open() }
                 BigButton("Cancel",kind:.plain) { model.sharing = nil }
             }
         }
+    }
+    private func open() {
+        let asked = SystemPanel(model)
+        SendOut.open({ _ in [QuietFile(file.url)] },of:file.url,named:file.name,ways:[
+            SendOut.Way(title:Desk.saveItem,symbol:"folder") { [desk] _ in saving = true; desk.saveFile(file) { saving = false } }],in:desk) { [model] _ in
+                // Not when only the menu closed, and an app that was chosen before still takes the file.
+                asked.answer(model) { if model.sharing == .file(file), !SendOut.isSending(file.url) { model.sharing = nil } }
+            }
     }
 }
 
 extension Desk {
     // A plain copy where the person chooses. It is not locked, and the panel says so.
-    func saveFile(_ file: OpenedFile) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = file.name
-        panel.message = "The file is not locked. Anyone who can open it sees what is in it."
-        openPanel = panel
-        panel.begin { [weak self] answer in
-            MainActor.assumeIsolated {
-                self?.openPanel = nil
-                defer { self?.model.sharing = nil }         // and the copy in the temporary folder goes
-                guard answer == .OK, let place = panel.url else { return }
-                do {
-                    if FileManager.default.fileExists(atPath:place.path) { _ = try FileManager.default.replaceItemAt(place,withItemAt:Self.copied(file)) }
-                    else { try FileManager.default.copyItem(at:file.url,to:place) }
-                    self?.model.say("Saved as a file")
-                } catch { self?.model.notice = Notice(title:"The file was not saved",text:error.localizedDescription) }
+    // `stays`: the question stays, because an app that was chosen before still takes the file.
+    func saveFile(_ file: OpenedFile,stays: @escaping @MainActor () -> Void = {}) {
+        ask {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = file.name
+            panel.message = "The file is not locked. Anyone who can open it sees what is in it."
+            return panel
+        } answered: { [weak self] place in
+            guard let self else { return }
+            // The question closes once the file was read, and the copy in the temporary folder goes with it.
+            let close = { @MainActor [model] in
+                guard model.sharing == .file(file) else { return }
+                if SendOut.isSending(file.url) { stays() } else { model.sharing = nil }
             }
+            guard let place else { close(); return }
+            let disk = SafeCopy.disk
+            copy({ try disk.read(file.url) },to:place,hasRead:close)
         }
-    }
-    // A second copy beside the first, because replacing takes the one it is given away.
-    private static func copied(_ file: OpenedFile) throws -> URL {
-        let spare = file.folder.appendingPathComponent("spare",isDirectory:true)
-        try FileManager.default.createDirectory(at:spare,withIntermediateDirectories:true)
-        let url = spare.appendingPathComponent(file.name)
-        try FileManager.default.copyItem(at:file.url,to:url)
-        return url
     }
 }

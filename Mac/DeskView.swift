@@ -29,7 +29,8 @@ struct DeskView: View {
         .overlay { if let viewing = model.viewing { DeskViewer(viewing:viewing) } }
         .overlay { if let file = model.opened { DeskFileViewer(file:file).id(file.url) } }
         .sharing(when:true)
-        .overlay { if case .sheet(let packet) = model.sharing { ShareWays(packet:packet) } }
+        .overlay { if case .sheet(let packet) = model.sharing { ShareWays(packet:packet).id(model.shareRequest) } }          // each request opens a menu of its own
+        .onChange(of:SharedPage(model)) { desk.pictureLeft() }          // the menu of a picture closes with the page it was opened on
         .overlay { if case .file(let file) = model.sharing { FileShareWays(file:file).id(file.url) } }
         .trashQuestions(when:desk.leaving == nil)
         .overlay { if let what = desk.leaving { Leaving(what:what) } }

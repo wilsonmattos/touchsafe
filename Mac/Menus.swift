@@ -90,7 +90,7 @@ import AppKit
     }
     @objc func checkForUpdates() { Updates.updater?.check() }
     @objc func settings() { if desk.front == .nothing { model.settings = true } }
-    @objc func lock() { model.lock(); desk.locked() }
+    @objc func lock() { model.lock() }
     @objc func add() { if desk.front == .nothing { model.add(nil) } }
     @objc func edit() { if desk.front == .nothing, let item = desk.current { model.edit(item.id) } }
     @objc func save() { if desk.front == .form, let form = model.form, !form.picksKind, form.cutting == nil, form.checking == nil { desk.window?.makeFirstResponder(nil); Task { await model.save(form) } } }

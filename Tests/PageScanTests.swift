@@ -169,6 +169,15 @@ enum PageScanTests { @MainActor static func run() async {
         try expect(locked?.pages == 1 && three.kept.isEmpty,"\(locked?.pages ?? 0) pages at the lock")
         let none = try await three.finishPages()
         try expect(none == nil,"a second file after the lock")
+        // Something else was still on its way: the pages stay, and the form says that the other did not arrive.
+        guard let four = Scan([.paperPages],camera:camera,allowed:{ true }) else { throw Failed(message:"no scan") }
+        await four.begin(); await four.take(); four.addPage()
+        let (model,_,_) = await opened(.demo(.full)); await model.takeStep(); model.add(.passport)
+        let form = model.form!; form.scan = four
+        let late = Task { await model.bring(into:form,[{ try await Task.sleep(for:.seconds(60)); return .picture(Data()) }]) }
+        for _ in 0..<400 where !form.hasWork { try await Task.sleep(for:.milliseconds(5)) }
+        model.lock(); late.cancel()
+        try expect(form.shots.count == 1 && form.scan == nil && form.problem == CardForm.dropped,"\(form.shots.count) files, and it says \(form.problem ?? "nothing")")
     }
 
     await test("T-307 a card that stands: the frame turns by hand and by itself, and the back keeps the way it lies") {

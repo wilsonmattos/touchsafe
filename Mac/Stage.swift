@@ -23,8 +23,13 @@ class SafeWindow: NSWindow {
         acceptsMouseMovedEvents = true
         contentView = stage
         desk.window = self
+        for name in [NSWindow.didMoveNotification,NSWindow.didResizeNotification] { NotificationCenter.default.addObserver(self,selector:#selector(framed),name:name,object:self) }
     }
     override func sendEvent(_ event: NSEvent) { if !desk.key(event) { super.sendEvent(event) } }
+    // With the keys on nothing in the window, macOS asks the window itself who takes the picture of a nearby iPhone.
+    override func validRequestor(forSendType send: NSPasteboard.PasteboardType?,returnType: NSPasteboard.PasteboardType?) -> Any? {
+        stage.takes(returnType) ? stage : super.validRequestor(forSendType:send,returnType:returnType)
+    }
 
     // Every way of opening it comes here, after WindowPlace was asked for the screen: the start, the Dock, the Window menu, a
     // file. One in the Dock comes back as macOS does it.
@@ -32,22 +37,40 @@ class SafeWindow: NSWindow {
         if isMiniaturized { deminiaturize(nil) } else { place() }
         makeKeyAndOrderFront(nil)
     }
-    private var placed: (size: NSSize,full: NSSize)?        // the size it was given here, and the one it has where there is room
-    private var macOSPlaces: Bool { isMiniaturized || styleMask.contains(.fullScreen) }
+    // Where it was put here, the size it has where there is room, and where it was before a display made it smaller.
+    private var placed: (frame: NSRect,full: NSSize,home: NSRect?)?
+    // The frame it had while the displays were as they are known here. When one goes or changes, macOS fits the window by itself
+    // before it tells the app, and what it makes of the size is nobody's choice.
+    private var known: [NSRect] = [], last = NSRect.zero
+    private var displays: [NSRect] { WindowPlace.screens().map(\.frame) }          // without the Dock, which can come and go
+    private func remember() { (known,last) = (displays,frame) }
+    // Called for every move and every change of size.
+    @objc func framed() { if !macOSPlaces, displays == known { last = frame } }
+    private var wholeScreen = false     // from the moment it begins to go to full screen until it is back
+    private var macOSPlaces: Bool { isMiniaturized || wholeScreen || styleMask.contains(.fullScreen) }
+    func goesFull() { wholeScreen = true }
     // Only while it is not on the screen, so an open window never jumps. Hidden with the app counts as not there.
     func place() {
         guard !isVisible || NSApp.isHidden, !macOSPlaces else { return }
         let full = WindowPlace.size ?? usual
         WindowPlace.open(self,full,least:Self.least)
-        placed = (frame.size,full)
+        placed = (frame,full,nil)
+        remember()
     }
     // A display came, went or changed. A window that is not open is placed when it opens.
     func displaysChanged() {
         guard isVisible, !macOSPlaces else { return }
-        // A size that somebody gave it since, also through macOS's own tiling, is its size now.
-        let full = placed.flatMap { $0.size == frame.size ? $0.full : nil } ?? frame.size
-        WindowPlace.keep(self,full,least:Self.least)
-        placed = (frame.size,full)
+        // A size that somebody gave it since, also through macOS's own tiling, is its size now. Moved since, it stays there.
+        let full = placed.flatMap { $0.frame.size == last.size ? $0.full : nil } ?? last.size
+        let home = placed.flatMap { $0.frame == last ? $0.home : nil } ?? (last.size == full ? last : nil)
+        WindowPlace.keep(self,full,home:home,least:Self.least)
+        placed = (frame,full,home)
+        remember()
+    }
+    // From the Dock or from full screen, where macOS places it: only when the displays changed meanwhile there is something to do.
+    func comesBack() {
+        wholeScreen = false
+        if displays == known { framed() } else { displaysChanged() }
     }
     // macOS reports Zoom, and any animated change of size, as a live resize too. No mouse button is down when those start.
     private var start: NSRect?
@@ -58,7 +81,8 @@ class SafeWindow: NSWindow {
         guard let start, !styleMask.contains(.fullScreen),
               let size = Placement.chosen(from:start,to:frame,full:WindowPlace.size ?? usual,least:Self.least) else { return }
         WindowPlace.size = size
-        placed = (frame.size,size)
+        placed = (frame,size,nil)
+        remember()
     }
 }
 
@@ -99,7 +123,8 @@ final class Stage: NSView, NSServicesMenuRequestor {
         if needed { window?.makeFirstResponder(nil) }
         cover.isHidden = !needed
         content.isHidden = needed
-        if !needed, desk.front == .nothing { DispatchQueue.main.async { [desk] in desk.find(selecting:false) } }     // ready to type
+        if !needed, desk.dropped != nil { DispatchQueue.main.async { [desk] in desk.tellDropped() } }
+        if !needed, desk.front == .nothing {DispatchQueue.main.async { [desk] in desk.find(selecting:false) } }     // ready to type
     }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); show() }
     override func viewWillStartLiveResize() { super.viewWillStartLiveResize(); (window as? SafeWindow)?.resizeStarts() }
@@ -133,14 +158,12 @@ final class Stage: NSView, NSServicesMenuRequestor {
     }
     // Only data and files that are there already. A promised file would have to be written somewhere first.
     @discardableResult func take(_ board: NSPasteboard,_ target: Desk.Target) -> Bool {
-        if let file = (board.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL])?.first {
-            // A card or a share, dropped from Finder: opened, not kept as a file.
-            if [ShareRules.shareExtension,ShareRules.cardExtension].contains(file.pathExtension.lowercased()) { desk.model.receive(file); return true }
-            Task { await desk.take(target) { try Incoming.any(file) } }
+        if let file = Self.file(on:board), [ShareRules.shareExtension,ShareRules.cardExtension].contains(file.pathExtension.lowercased()) {
+            desk.model.receive(file)            // a card or a share, dropped from Finder: opened, not kept as a file
             return true
         }
-        if let type = board.availableType(from:Self.pictures), let data = board.data(forType:type) {
-            Task { await desk.take(target) { .picture(try Incoming.checked(data)) } }
+        if let read = Self.reads(board) {
+            Task { await desk.take(target,read) }
             return true
         }
         if board.availableType(from:Self.promises) != nil {
@@ -149,12 +172,35 @@ final class Stage: NSView, NSServicesMenuRequestor {
         return false
     }
 
-    // A nearby iPhone. macOS fills the menu item and hands the picture over here.
-    override func validRequestor(forSendType send: NSPasteboard.PasteboardType?,returnType: NSPasteboard.PasteboardType?) -> Any? {
-        if let type = returnType, NSImage.imageTypes.contains(type.rawValue), desk.usualTarget != nil { return self }
-        return super.validRequestor(forSendType:send,returnType:returnType)
+    private static func file(on board: NSPasteboard) -> URL? { (board.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL])?.first }
+    // The data is taken from the board now, a file is read later.
+    private static func reads(_ board: NSPasteboard) -> (@Sendable () async throws -> Arriving)? {
+        if let file = file(on:board) { return { try Incoming.any(file) } }
+        if let type = board.availableType(from:pictures), let data = board.data(forType:type) { return { .picture(try Incoming.checked(data)) } }
+        return nil
     }
-    func readSelection(from board: NSPasteboard) -> Bool { desk.usualTarget.map { take(board,$0) } ?? false }
+    // Scan Documents on a nearby iPhone can bring a PDF.
+    private static func scan(_ board: NSPasteboard) -> (@Sendable () async throws -> Arriving)? {
+        guard let data = board.data(forType:.init(UTType.pdf.identifier)) else { return nil }
+        return {
+            guard data.count <= PhotoStore.fileLimit else { throw Incoming.Trouble(Files.tooLarge) }
+            return .file(.file(data,name:"Scan.pdf",type:UTType.pdf.identifier))
+        }
+    }
+
+    // A nearby iPhone. macOS fills the menu item and hands the picture over here. It asks for a taker in the menu, and again when
+    // the picture is here: also then there is one, or macOS would show an error of its own, even over the lock screen.
+    func takes(_ type: NSPasteboard.PasteboardType?) -> Bool { type.map { NSImage.imageTypes.contains($0.rawValue) } == true && (desk.usualTarget != nil || desk.asks.waits) }
+    override func validRequestor(forSendType send: NSPasteboard.PasteboardType?,returnType: NSPasteboard.PasteboardType?) -> Any? {
+        takes(returnType) ? self : super.validRequestor(forSendType:send,returnType:returnType)
+    }
+    // Its picture may come minutes later. It goes where it was asked for, or nowhere, and then the page says so (Desk.bring).
+    func readSelection(from board: NSPasteboard) -> Bool {
+        let ask = desk.asks.answered()
+        guard let read = Self.reads(board) ?? Self.scan(board) else { return false }
+        desk.bring(to:ask?.place,askedIn:ask?.asked ?? SystemPanel(model),.picture,read)
+        return true
+    }
     func writeSelection(to board: NSPasteboard,types: [NSPasteboard.PasteboardType]) -> Bool { false }
 }
 

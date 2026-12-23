@@ -222,8 +222,10 @@ examine() {         # examine <app> <dSYM> <signed|unsigned>: $version, $build a
     is UIDeviceFamily:2 ""
     is UIRequiresFullScreen ""
     is CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName AppIcon
-    # iOS shows these two when it asks for permission. Without the first, Face ID is refused.
-    for key in NSFaceIDUsageDescription NSCameraUsageDescription; do
+    # iOS shows these when it asks for permission. Without the first, Face ID is refused; without the last, iOS ends the app
+    # when Save Image is chosen in the share sheet.
+    is NSPhotoLibraryUsageDescription ""
+    for key in NSFaceIDUsageDescription NSCameraUsageDescription NSPhotoLibraryAddUsageDescription; do
         [ -n "$(value "$info" "$key")" ] || fail "the text $key is missing. iOS shows it when it asks for permission."
     done
     # The app declares that it uses only exempt encryption.

@@ -60,13 +60,9 @@ import AppKit
     private func screenGone() {
         model.moved(to:.inactive)
         model.lock()
-        desk.locked()
     }
     // Left on purpose. Coming back asks for the finger by itself.
-    func left() {
-        model.moved(to:.background)
-        desk.locked()
-    }
+    func left() { model.moved(to:.background) }
     func otherAppInFront() {
         model.moved(to:.inactive)
         checkAwayLater()
@@ -101,12 +97,13 @@ import AppKit
         if model.covered, inFront(), model.phase != .starting { model.moved(to:.active) }
         model.touched()
     }
-    private var overdue: Bool { abs(model.now().timeIntervalSince(last)) >= LockPolicy.idle }
+    // The answer to Touch ID is no event of this app, and it can come long after the last one.
+    private var overdue: Bool { [last,model.entered].allSatisfy { abs(model.now().timeIntervalSince($0)) >= LockPolicy.idle } }
     func tick() {
         model.tickPin()             // a wait for the Access PIN ends by itself
-        guard model.isOpen else { return }
+        guard model.isOpen || model.asksBackupPassword else { return }
         if model.stepRuns { last = model.now() }        // a step at work is use
         if !overdue { model.watchCloud(); return }           // also behind another app: what was added on the phone should be here
-        if model.covered { left() } else { model.lock(); desk.locked() }
+        if model.covered { left() } else { model.lock() }
     }
 }

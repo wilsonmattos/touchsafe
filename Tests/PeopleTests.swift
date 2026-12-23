@@ -165,7 +165,7 @@ enum PeopleTests { @MainActor static func run() async {
         let jamie = try someone("Jamie Rivera","people-jamie-2")
         _ = try await model.session!.addPerson(jamie.card,proven:true)
         for card in [pinCard(),ssnCard()] { _ = try await model.session!.save(card,adding:card.kind == .socialSecurity ? [demoPhoto("ssn")] : []) }
-        model.show(await model.session!.items())
+        _ = model.show(await model.session!.items(),readIn:model.here!)
         let social = model.items.first { $0.kind == .socialSecurity }!, alder = model.items.first { $0.title == "Alder" }!
         model.startShare(social.id)
         try await until("the choice") { !model.people.guarded.isEmpty && !model.people.book.list.isEmpty }
@@ -189,7 +189,7 @@ enum PeopleTests { @MainActor static func run() async {
             let jamie = try someone("Jamie Rivera","people-jamie-\(number)")
             _ = try await model.session!.addPerson(jamie.card,proven:true)
             let card = ssn ? ssnCard() : pinCard()
-            _ = try await model.session!.save(card,adding:[]); model.show(await model.session!.items())
+            _ = try await model.session!.save(card,adding:[]); _ = model.show(await model.session!.items(),readIn:model.here!)
             model.startShare(model.items[0].id)
             try await until("the choice") { !model.people.guarded.isEmpty && !model.people.book.list.isEmpty }
             model.people.choice.guarded = [ssn ? "ssn" : "pin"]
@@ -219,7 +219,7 @@ enum PeopleTests { @MainActor static func run() async {
         let (model,_,_) = try await sharingOpen()
         let jamie = try someone("Jamie Rivera","people-jamie-3")
         _ = try await model.session!.addPerson(jamie.card,proven:true)
-        _ = try await model.session!.save(demoCard("Alder"),adding:[]); model.show(await model.session!.items())
+        _ = try await model.session!.save(demoCard("Alder"),adding:[]); _ = model.show(await model.session!.items(),readIn:model.here!)
         let id = model.items[0].id
         @MainActor func ready() async throws -> URL {
             if model.people.sending == nil { model.startShare(id) }
@@ -337,6 +337,16 @@ enum PeopleTests { @MainActor static func run() async {
         try expect((try String(contentsOfFile:"iOS/Config/Info.plist",encoding:.utf8)).contains("<key>LSSupportsOpeningDocumentsInPlace</key><true/>"),"the iPhone does not open files in place")
     }
 
+    await test("T-677 the share sheet of the iPhone and iPad hides only what is no way to share a picture or a file, and may only add to the photo library; a sealed file keeps its own list") {
+        func hidden(_ file: String) throws -> [String] {
+            try String(contentsOfFile:file,encoding:.utf8).components(separatedBy:"\n").filter { $0.contains("excludedActivityTypes = ") }.map { $0.components(separatedBy:" = ")[1] }
+        }
+        let sheet = try hidden("App/ShareSheet.swift"), sealed = try hidden("App/FileSheet.swift")
+        try expect(sheet == ["[.copyToPasteboard,.addToReadingList,.assignToContact]","[.addToReadingList,.assignToContact]"],"a file and a picture: \(sheet)")
+        try expect(sealed == ["[.copyToPasteboard,.saveToCameraRoll,.assignToContact,.print,.addToReadingList]"],"a sealed file: \(sealed)")
+        let info = try PropertyListSerialization.propertyList(from:Data(contentsOf:URL(fileURLWithPath:"iOS/Config/Info.plist")),format:nil) as? [String:Any] ?? [:]
+        try expect(info["NSPhotoLibraryAddUsageDescription"] as? String == "Saves a picture to your photo library when you choose Save Image." && info["NSPhotoLibraryUsageDescription"] == nil,"iOS would end the app, or it may read the library")
+    }
     await test("T-636 the item action and the page it opens are named Share via TouchSafe, with the two-people symbol, on the iPhone, the iPad and the Mac") {
         let pages = try String(contentsOfFile:"App/SharePages.swift",encoding:.utf8)
         try expect(pages.contains("static let title = \"Share via TouchSafe…\"") && pages.contains("static let title = \"Share via TouchSafe\"")
@@ -348,7 +358,7 @@ enum PeopleTests { @MainActor static func run() async {
         let (model,_,_) = try await sharingOpen()
         let jamie = try someone("Jamie Rivera","people-jamie-643")
         _ = try await model.session!.addPerson(jamie.card,proven:true)
-        _ = try await model.session!.save(demoCard("Alder"),adding:[]); model.show(await model.session!.items())
+        _ = try await model.session!.save(demoCard("Alder"),adding:[]); _ = model.show(await model.session!.items(),readIn:model.here!)
         let start = Date(timeIntervalSince1970:Double(shareMade)); model.now = { start }
         model.startShare(model.items[0].id)
         try await until("People") { !model.people.book.list.isEmpty }
@@ -462,7 +472,7 @@ enum PeopleTests { @MainActor static func run() async {
         try expect(PeopleWords.saveShareNote("A").contains("only for 24 hours after it was made") && !PeopleWords.saveShareNote("A").contains("from now"),"the panel counts from the save: \(PeopleWords.saveShareNote("A"))")
 
         _ = try await model.session!.addPerson(riley.card,proven:true)
-        _ = try await model.session!.save(demoCard("Alder"),adding:[]); model.show(await model.session!.items())
+        _ = try await model.session!.save(demoCard("Alder"),adding:[]); _ = model.show(await model.session!.items(),readIn:model.here!)
         model.startShare(model.items[0].id)
         try await until("People") { !model.people.book.list.isEmpty }
         await model.share(with:model.people.book.list[0])

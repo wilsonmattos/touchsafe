@@ -392,12 +392,13 @@ extension AppModel {
         guard let scan = form.scan else { return }
         touched()
         form.problem = nil
-        do {
-            if let file = try await scan.finishPages() { attach(file,to:form) }
-        } catch { form.problem = error.localizedDescription; return }
+        let file: ScannedFile?
+        do { file = try await scan.finishPages() } catch { if form.scan === scan { form.problem = error.localizedDescription }; return }
+        guard form.scan === scan else { return }            // locked meanwhile, and the lock has put the pages into the form
+        if let file { attach(file,to:form) }
         close(scan,form)
     }
-    // At a lock the pages that were said yes to go to the form, like a side that was said yes to. Called by lock().
+    // At a lock the pages that were said yes to go to the form, at once and as they are. Called by lock().
     func keepPages(_ form: CardForm) { if let file = form.scan?.keptNow() { attach(file,to:form) } }
     // The hand-over to the files of an item, the one place where a scan becomes a file: it joins the form's new files
     // as one that was chosen from Files, and is sealed with Save.
@@ -420,11 +421,12 @@ extension AppModel {
     }
     // A picture from Photos or a file, when the camera cannot be used.
     func chosen(_ data: Data,_ form: CardForm,_ scan: Scan) async {
+        guard let here else { return }
         form.problem = nil
         do {
             _ = try await Task.detached(priority:.userInitiated) { try PictureEdit.upright(data,longest:64) }.value
-            if form.scan === scan { cutInstead(data,PictureEdit(),form,scan) }
-        } catch { form.problem = error.localizedDescription }
+            if holds(here), form.scan === scan { cutInstead(data,PictureEdit(),form,scan) }
+        } catch { if holds(here) { form.problem = error.localizedDescription } }
     }
     // The cutting screen has closed: with a picture in the form, or with Cancel.
     func cutEnded(_ form: CardForm) {

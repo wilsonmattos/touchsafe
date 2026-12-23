@@ -6,6 +6,8 @@ import SwiftUI
     let desk: Desk, window: SafeWindow, watch: Watch
     let workspace = NotificationCenter(), everybody = NotificationCenter()      // the real ones would reach other apps
     var copied: [String] = []
+    @MainActor final class Works { var count = 0 }
+    let works = Works()             // what quitting would wait for (PhoneActions.keepRunning)
     var model: AppModel { desk.model }
     @MainActor final class Clock { var now = Date(timeIntervalSince1970:1_792_000_000) }
     let clock = Clock()
@@ -18,6 +20,8 @@ import SwiftUI
         let box = Box()
         var phone = PhoneActions()
         phone.copy = { text,_ in box.put(text) }
+        phone.copyPicture = { _ in box.put("picture") }
+        phone.keepRunning = { [works] _ in works.count += 1; return { works.count -= 1 } }
         // Decrypted files lie in a folder of this run, as in TouchSafe's own temporary folder on a Mac.
         let scratch = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("scratch-\(UUID().uuidString)",isDirectory:true)
         try? FileManager.default.createDirectory(at:scratch,withIntermediateDirectories:true)
@@ -99,6 +103,20 @@ import SwiftUI
         try expect(unsafeBitCast(node.method(for:way),to:Press.self)(node,way),"\(name) did not take the press")
         await turn()
     }
+    // The share menu that opens by itself, or with the button. nil closes nothing: a test says what is chosen.
+    func menu(_ what: String,after count: Int) async throws -> StandInWays.Menu {
+        await until("the menu of \(what)") { StandInWays.menus.count > count }
+        guard StandInWays.menus.count == count+1, let menu = StandInWays.menu else { throw Failed(message:"\(what): \(StandInWays.menus.count-count) menus") }
+        return menu
+    }
+    // One way in the menu that is open, or in one opened with the button.
+    @discardableResult func choose(_ title: String) async throws -> StandInWays.Sent {
+        await turn()
+        if StandInWays.menu == nil { try await press(PeopleWords.chooseWay) }
+        guard let menu = StandInWays.menu else { throw Failed(message:"no share menu for \(title)") }
+        let sent = try menu.choose(title); await turn()
+        return sent
+    }
     // What just changed is on the page, without drawing it into a picture as settle does, which takes far longer.
     func turn() async { for _ in 0..<3 { try? await Task.sleep(for:.milliseconds(10)); window.contentView!.superview!.layoutSubtreeIfNeeded() } }
     func close() { watch.stop(); model.lock(); window.contentView = nil; Updates.updater = nil }
@@ -112,21 +130,51 @@ import SwiftUI
     var asked = 0
     func check() { asked += 1 }
 }
-// AirDrop, Messages, Mail and the save panel, without any of them: nothing opens on the screen and nothing leaves. In place for
+// The system's share menu and the save panel, without any of them: nothing opens on the screen and nothing leaves. In place for
 // every test (MacCheck.main), so no button can reach the real ones.
 @MainActor enum StandInWays {
-    struct Sent { let way: NSSharingService.Name, items: [Any], window: NSWindow?, service: NSSharingService
-        @MainActor func shared() { service.delegate?.sharingService?(service,didShareItems:items) }
-        @MainActor func canceled() { service.delegate?.sharingService?(service,didFailToShareItems:items,error:CocoaError(.userCancelled)) }
+    // One opening of the menu. The ways of the system are real services that are never performed.
+    @MainActor final class Menu {
+        let items: [Any], delegate: any NSSharingServicePickerDelegate, view: NSView, picker: NSSharingServicePicker
+        var closed = false
+        // As if macOS brought a Copy of its own.
+        static let system: [NSSharingService.Name] = [.sendViaAirDrop,.composeMessage,.composeEmail,.addToIPhoto]
+        let ways: [NSSharingService], its: [NSSharingService]
+        init(_ items: [Any],_ delegate: any NSSharingServicePickerDelegate,_ view: NSView) {
+            (self.items,self.delegate,self.view,picker) = (items,delegate,view,NSSharingServicePicker(items:items))
+            its = Self.system.compactMap(NSSharingService.init(named:))+[NSSharingService(title:"Copy",image:NSImage(),alternateImage:nil) {}]
+            ways = delegate.sharingServicePicker?(picker,sharingServicesForItems:items,proposedSharingServices:its) ?? its
+        }
+        var titles: [String] { ways.map(\.title) }
+        // Chosen: a way of the app's own begins, one of the system is only told of.
+        @discardableResult func choose(_ title: String) throws -> Sent {
+            guard let way = ways.first(where:{ $0.title == title }) else { throw Failed(message:"no way \(title) in \(titles)") }
+            way.delegate = delegate.sharingServicePicker?(picker,delegateFor:way)
+            closed = true
+            delegate.sharingServicePicker?(picker,didChoose:way)
+            if !its.contains(way) { way.perform(withItems:items) }           // only runs the handler of the app
+            return Sent(service:way,items:items)
+        }
+        func dismiss() { closed = true; delegate.sharingServicePicker?(picker,didChoose:nil) }
     }
-    static var sent: [Sent] = []
+    @MainActor struct Sent { let service: NSSharingService, items: [Any]
+        func shared() { service.delegate?.sharingService?(service,didShareItems:items) }
+        func canceled() { service.delegate?.sharingService?(service,didFailToShareItems:items,error:CocoaError(.userCancelled)) }
+        var window: NSWindow? { var scope = NSSharingService.SharingContentScope.item; return service.delegate?.sharingService?(service,sourceWindowForShareItems:items,sharingContentScope:&scope) }
+    }
+    static var menus: [Menu] = []
+    static var opened: (@MainActor () -> Void)?             // what happens the moment the next menu opens, before anything is drawn again
+    static var menu: Menu? { menus.last.flatMap { $0.closed ? nil : $0 } }
     // The save panel that is open: what it was asked, its answer, and how often one was told to close.
     static var file: URL?, note = "", page: NSWindow?, answer: (@MainActor (URL?) -> Void)?, asked = 0, closed = 0
+    // A panel for choosing or saving (Desk.ask): its answer, and how many were opened.
+    static var pick: (@MainActor (URL?) -> Void)?, picks = 0
     static func place() {
-        HandOff.can = { _,_ in true }
-        HandOff.perform = { service,way,items in
-            var scope = NSSharingService.SharingContentScope.item
-            sent.append(Sent(way:way,items:items,window:service.delegate?.sharingService?(service,sourceWindowForShareItems:items,sharingContentScope:&scope),service:service))
+        Desk.show = { _,answer in pick = answer; picks += 1; return nil }
+        HandOff.menu = { items,delegate,view in
+            let menu = Menu(items,delegate,view); menus.append(menu)
+            if let act = opened { opened = nil; act() }
+            return { menu.closed = true }
         }
         FileSave.ask = { file,note,page,chosen in
             (self.file,self.note,self.page,answer) = (file,note,page,chosen)
@@ -136,28 +184,6 @@ import SwiftUI
     }
 }
 extension Demo { static func asTouch() { UserDefaults.standard.set(true,forKey:"touch") } }
-
-// A test that waits for good must fail, not hang: 5 minutes for each, however many there are, and 25 for the whole run. A
-// hosted Mac is several times slower than a desk's, and GitHub ends the job after 60.
-final class TimeLimit: @unchecked Sendable {
-    static let each = 300.0, whole = 1500.0
-    private let lock = NSLock()
-    private var name = "the start", since = ProcessInfo.processInfo.systemUptime
-    @MainActor static func start() {
-        let limit = TimeLimit(), began = limit.since
-        Checks.begins = { name in limit.lock.withLock { (limit.name,limit.since) = (name,ProcessInfo.processInfo.systemUptime) } }
-        Thread.detachNewThread {
-            while true {
-                Thread.sleep(forTimeInterval:1)
-                let (name,since) = limit.lock.withLock { (limit.name,limit.since) }
-                if let words = over(name,since:since,began:began,now:ProcessInfo.processInfo.systemUptime) { print("FAILED \(words)"); fflush(stdout); exit(1) }
-            }
-        }
-    }
-    static func over(_ name: String,since: Double,began: Double,now: Double) -> String? {
-        now-since > each ? "a test did not finish in 5 minutes: \(name)" : now-began > whole ? "the tests did not finish in 25 minutes" : nil
-    }
-}
 
 @main enum MacCheck {
     @MainActor static func main() async {

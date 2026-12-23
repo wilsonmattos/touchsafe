@@ -7,8 +7,8 @@ file Core/Combining.swift
 >        let held = next.held.subtracting(next.good)
 # an edit settles an open question
 file Core/Edits.swift
-<        self = (others+[pen.change(value,leaving:others.map(\.mark))]).ordered
->        self = (others+[pen.change(value)]).ordered
+<        self = (others+[pen.change(value,over:filter(decided),leaving:others.map(\.mark))]).ordered
+>        self = (others+[pen.change(value,over:filter(decided))]).ordered
 # Delete for Good wins over a Put Back it did not know
 file Core/Edits.swift
 <            guard version.place == .list, let wanted = version.wanted, !ended.contains(where:{ $0.decided(wanted) }) else { return nil }
@@ -26,7 +26,7 @@ file Core/Duties.swift
 >        return sight.readAll ? have.intersection(own.unsent).union(again) : []
 # once sent, a photo counts as being in iCloud for good, whatever an old list led somebody to erase
 file Core/Duties.swift
-<        let again = sight.readAll && sight.news.allSatisfy(knows) ? wanted.subtracting(sight.photos) : []
+<        let again = sight.knownAll && sight.news.allSatisfy(knows) ? wanted.subtracting(sight.photos) : []
 >        let again: Set<UUID> = []
 # erasing in iCloud after 30 days although a device file cannot be read
 file Core/Duties.swift
@@ -59,8 +59,9 @@ file Core/Duties.swift
 >        guard !needsNewName(sight,remembered) else { return false }
 # another Apple Account: what is there is read before the person decided
 file Core/Duties.swift
-<belongs(to:sight.account) ? combined(with:sight.news.map(\.body),now:now) : self }
->combined(with:sight.news.map(\.body),now:now) }
+<        guard belongs(to:sight.account) else { return self }
+<        // A copy gives way
+>        // A copy gives way
 # another Apple Account: photo files here are erased before the person decided
 file Core/Duties.swift
 <        guard !own.unclean, sight.map({ belongs(to:$0.account) }) ?? true else { return [] }

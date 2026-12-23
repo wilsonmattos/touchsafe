@@ -104,8 +104,9 @@ struct VaultFolder: Sendable {
         try files.moveItem(at:file,to:old())
     }
     func remove(_ file: URL) throws { if has(file) { try files.removeItem(at:file) } }
-    func keepWaiting(_ photo: SealedPhoto) throws {
-        guard !has(self.photo(photo.id)) else { throw Problem("This photo is here already. Nothing was changed.") }
+    // `beside`: a finished one that does not open lies there. It stays until the end of the step, see finish(_:_:).
+    func keepWaiting(_ photo: SealedPhoto,beside: Bool = false) throws {
+        guard beside || !has(self.photo(photo.id)) else { throw Problem("This photo is here already. Nothing was changed.") }
         try put(photo.file,at:waiting(photo.id))
         reached(.photoWaiting)
         try PhotoStore.check(waiting(photo.id),id:photo.id,key:photo.key)
@@ -117,6 +118,21 @@ struct VaultFolder: Sendable {
         if has(photo(id)) { dropWaiting(id) } else { try? files.moveItem(at:waiting(id),to:photo(id)) }
         reached(.photoNamed)
     }
+    // The same where one can lie that its key does not open anymore: that one gives way, in one step. One that opens stays.
+    func finish(_ id: UUID,_ key: Data) {
+        guard has(photo(id)), !opens(id,key) else { finish(id); return }
+        if Darwin.rename(waiting(id).path,photo(id).path) != 0 { dropWaiting(id) }
+        reached(.photoNamed)
+    }
+    // A good copy in the place of a finished photo that its key does not open anymore. A damaged one stays while the new one is
+    // not proven.
+    func mend(_ photo: SealedPhoto) throws {
+        guard has(self.photo(photo.id)), !opens(photo.id,photo.key) else { return }
+        do { try keepWaiting(photo,beside:true) } catch { dropWaiting(photo.id); throw error }
+        finish(photo.id,photo.key)
+    }
+    // Whether the finished photo is here and its key opens it
+    func opens(_ id: UUID,_ key: Data) -> Bool { has(photo(id)) && (try? PhotoStore.check(photo(id),id:id,key:key)) != nil }
     // The finished photos that are here
     func photoIDs() -> Set<UUID> { Set(((try? files.contentsOfDirectory(atPath:photos.path)) ?? []).compactMap(UUID.init(uuidString:))) }
     func erase(_ id: UUID) {

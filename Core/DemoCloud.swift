@@ -9,9 +9,11 @@ enum DemoSky: String, CaseIterable, Sendable {
     case newFace                                                // connected, and the enrolled faces changed
     case older                                                  // connected, and another device has an older password
     case behind                                                 // connected, and a Start Over on another device set its password aside
+    case foreign                                                // connected, its own file is gone, and the files there have another password
+    case unproven, missing                                      // not connected, and nothing shows which password is the newest one
     case alone                                                  // connected, and no other device uses iCloud: Delete the iCloud Copy may go on
     case gone                                                   // off, after the iCloud copy was deleted on another device
-    var connected: Bool { [.on,.unsent,.offline,.unsaved,.other,.newFace,.older,.behind,.alone].contains(self) }
+    var connected: Bool { [.on,.unsent,.offline,.unsaved,.other,.newFace,.older,.behind,.foreign,.alone].contains(self) }
     var finding: CloudFinding {
         switch self {
         case .off: return .off
@@ -19,7 +21,9 @@ enum DemoSky: String, CaseIterable, Sendable {
         case .downloading: return .downloading(3)
         case .ready: return .ready(2)
         case .older: return .ready(1)
-        case .typed, .behind: return .needsPassword(2)
+        case .typed, .behind, .foreign: return .needsPassword(2)
+        case .unproven: return .unproven
+        case .missing: return .missing(1)
         default: return .nothing
         }
     }
@@ -27,6 +31,7 @@ enum DemoSky: String, CaseIterable, Sendable {
 extension Demo {
     static var sky: DemoSky { UserDefaults.standard.string(forKey:"icloud").flatMap(DemoSky.init) ?? .none }
     static let password = "DEMQA-BCDEF-GHJKL-MNPQR-STUVW-XYZ23" // gitleaks:allow (invented demo key, debug builds only)
+    static let oldPassword = "DEMQA-BCDEF-GHJKL-MNPQR-STUVW-XYZ22" // gitleaks:allow (invented demo key, debug builds only)
     static let lost = Item(id:id(40),kind:.card,title:"Lakeside Library",fields:[.number:"20017744",.notes:"Also opens the reading room."])
 }
 
@@ -36,6 +41,8 @@ struct DemoCloud: CloudService {
     func search(_ own: Data?) -> AsyncStream<CloudFinding> { AsyncStream { $0.yield(sky.finding); $0.finish() } }
     func join(password: String?,_ own: Data?) async throws -> CloudSecret {
         try? await Task.sleep(for:.seconds(0.5))
+        // One that was replaced connects nothing, and gives the items that it opens.
+        if own == nil, let password, samePassword(password,Demo.oldPassword) { throw OldKey(password:Demo.oldPassword,certain:true,others:2,newest:Date(),unread:sky == .ready ? Unread(away:1,broken:1,newer:1) : Unread(),connects:sky == .ready) }
         guard password == nil || samePassword(password!,Demo.password) else { throw Problem(FaceGuard.wrong) }
         return secret
     }
@@ -71,6 +78,7 @@ actor DemoCloudSession: VaultSession {
             if sky == .on { status.away = [Demo.full[0].photos[1].id:.notYet] }
             if sky == .older { status.older = OlderPassword(own:Data([1]),isHere:true); status.problem = CloudWords.older }
             if sky == .behind { status.older = OlderPassword(own:Data([1])); status.leftBehind = true; status.problem = CloudWords.behind; status.unsent = true }
+            if sky == .foreign { status.older = OlderPassword(own:Data([1])); status.foreign = true; status.problem = CloudWords.foreign; status.unsent = true }
             if sky == .other { status.otherAccount = true; status.onlyInOther = 3 }
         }
         if sky == .gone { status.gone = true }
@@ -95,6 +103,10 @@ actor DemoCloudSession: VaultSession {
     func connect(_ secret: CloudSecret) async throws -> [Item] { now.status = CloudStatus(on:true,passwordSaved:false); return await items() }
     func useThisAccount() async throws -> [Item] { now.status.otherAccount = false; now.status.onlyInOther = 0; return await items() }
     func startedOver(_ secret: CloudSecret) async throws -> [Item] { now.status = CloudStatus(on:true,passwordSaved:false); return await items() }
+    func oldItems(_ key: OldKey,without: Bool,while pass: StepPass) async throws -> OldItems {
+        _ = try await vault.save(Demo.lost,adding:[])
+        return OldItems(items:[Demo.lost.title,"Harbor Bank"],pictures:3,left:["Back picture of Harbor Bank"],unread:sky == .ready ? Unread(away:1,broken:1,newer:1) : Unread(),connects:key.connects)
+    }
     func changeKey(_ secret: CloudSecret) async throws { now.status.passwordSaved = false }
     func disconnect() async throws { now.status = CloudStatus() }
     func cloud() async -> CloudStatus { now.status }
@@ -109,7 +121,7 @@ actor DemoCloudSession: VaultSession {
     func remove(device: UUID) async throws { now.devices.removeAll { $0.id == device } }
     func copies() async -> [DailyCopy] { (1...3).map { DailyCopy(id:"copy \($0)",day:Date(timeIntervalSince1970:TimeInterval(VaultBody.demoNow-$0*86_400))) } }
     func items(in copy: DailyCopy) async throws -> [Item] { await items().filter { $0.id != Demo.lost.id }+[Demo.lost] }
-    func bring(_ item: UUID,from copy: DailyCopy) async throws -> Brought { Brought(items:try await vault.save(Demo.lost,adding:[])) }
+    func bring(_ item: UUID,from copy: DailyCopy,without: Set<UUID>) async throws -> Brought { Brought(items:try await vault.save(Demo.lost,adding:[])) }
     func eraseCheck() async -> EraseCheck { try? await Task.sleep(for:.seconds(0.3)); return EraseCheck(devices:now.devices.filter { !$0.isThis }) }
     func eraseCloud() async throws -> Erased {
         guard await eraseCheck().mayErase else { throw Problem(CloudWords.stillUsed) }

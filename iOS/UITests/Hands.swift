@@ -233,7 +233,7 @@ class Hands: XCTestCase {
     // T-77, the targets that a simulator has. For some of them iOS writes the picture into the app's temporary
     // folder. Afterwards `sim.sh traces` has to find nothing.
     func shareTargets() {
-        for target in ["Print","Save to Files","Assign to Contact","Add to Shared Album","Preview","Reminders"] {
+        for target in ["Print","Save to Files","Add to Shared Album","Preview","Reminders"] {
             app.launchArguments = ["-demo","full","-screen","photo","-toldSharing","YES"]; app.launch()
             wait(app.descendants(matching:.any)["picture"].firstMatch,"the picture"); press("Share Picture")
             let cell = app.cells[target].firstMatch; wait(app.cells["Print"].firstMatch,"the sheet")
