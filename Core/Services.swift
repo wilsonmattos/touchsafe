@@ -130,7 +130,7 @@ protocol VaultSession: Sendable {
     func remove(device: UUID) async throws
     func copies() async -> [DailyCopy]
     func items(in copy: DailyCopy) async throws -> [Item]
-    func bring(_ item: UUID,from copy: DailyCopy) async throws -> Brought
+    func bring(_ item: UUID,from copy: DailyCopy,without: Set<UUID>) async throws -> Brought      // PicturesAway asks, see CloudRound.swift
     func eraseCheck() async -> EraseCheck                           // Delete the iCloud Copy
     func eraseCloud() async throws -> Erased
     func eraseRest() async throws -> Erased

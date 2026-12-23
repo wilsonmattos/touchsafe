@@ -4,7 +4,8 @@ import Observation
 // What the screens know of iCloud, and the question that is open about it. Emptied at every lock.
 @MainActor @Observable final class CloudDesk {
     enum Page: String, Identifiable, Sendable { case connect, password, devices, copies, pin, erase; var id: String { rawValue } }    // pin: the Access PIN, see PinModel.swift
-    enum Question: Equatable, Sendable { case off, remove(KnownDevice), startOver, changeKey, oldItems(OldKey), oldItemsWithout(OldKey,[String]) }
+    // `startOverWithout`: iCloud has not brought everything that it names.
+    enum Question: Equatable, Sendable { case off, remove(KnownDevice), startOver, startOverWithout, changeKey, oldItems(OldKey), oldItemsWithout(OldKey,[String]), backWithout(Item,DailyCopy,PicturesAway) }
     var page: Page? { didSet { if page != .password { key = nil }; if page != oldValue { pageChanged?() } } }
     @ObservationIgnored var pageChanged: (@MainActor () -> Void)?      // AppModel.endSteps, set by AppModel
     var question: Question?
@@ -36,17 +37,24 @@ import Observation
 
 extension CloudDesk.Question {
     var title: String {
-        switch self { case .off: return "Turn iCloud off on this \(Device.name)?"; case .remove(let device): return "Remove \(device.name)?"; case .startOver: return "Start over in iCloud?"; case .changeKey: return "Change the Recovery Key?"
-        case .oldItems(let key): return key.title; case .oldItemsWithout: return "Some pictures or files have not arrived" }
+        switch self { case .off: return "Turn iCloud off on this \(Device.name)?"; case .remove(let device): return "Remove \(device.name)?"; case .startOver, .startOverWithout: return "Start over in iCloud?"; case .changeKey: return "Change the Recovery Key?"
+        case .oldItems(let key): return key.title; case .oldItemsWithout: return "Some pictures or files have not arrived"
+        case .backWithout(_,_,let away): return away.names.isEmpty ? "Some pictures or files are damaged" : "Some pictures or files have not arrived" }
     }
+    private func some(_ names: [String]) -> String { names.prefix(5).joined(separator:", ")+(names.count > 5 ? " and \(names.count-5) more" : "") }
     func text(_ now: Date) -> String {
         switch self {
         case .off: return "Your items, pictures and files stay on this \(Device.name), and changes are not sent to your other devices anymore. Keep the iCloud copy for your other devices, or delete it from iCloud. You can turn iCloud on again at any time."
         case .changeKey: return "A new key is made. The old one stops working at once. A device that was off for a long time will ask for the new key, so save it before you close this page."
         case .startOver: return "What is in iCloud now cannot be opened without the old Recovery Key. It is set aside, not erased. A device that still has the old Recovery Key can still open its own items. This \(Device.name) starts a new iCloud with a new Recovery Key, and your items here go into it."
+        case .startOverWithout: return "iCloud has not brought every file that it names. They may hold items that are not here, and Start Over sets them aside unread.\n\n"+Self.startOver.text(now)
         case .oldItems(let key): return key.text(now)
         case .oldItemsWithout(_,let names):
-            return "iCloud has not brought \(names.prefix(5).joined(separator:", "))\(names.count > 5 ? " and \(names.count-5) more" : ""). Nothing was changed yet. You can try again later, or get the items without \(names.count == 1 ? "it" : "them")."
+            return "iCloud has not brought \(some(names)). Nothing was changed yet. You can try again later, or get the items without \(names.count == 1 ? "it" : "them")."
+        case .backWithout(_,_,let away):
+            let late = away.names.isEmpty ? "" : "iCloud has not brought \(some(away.names)). "
+            let damaged = away.damaged.isEmpty ? "" : away.damaged.count == 1 ? "The copy of \(away.damaged[0]) in iCloud is damaged. " : "The copies of \(some(away.damaged)) in iCloud are damaged. "
+            return late+damaged+"Nothing was changed yet. You can \(late.isEmpty ? "" : "try again later, or ")get the item without \(away.ids.count == 1 ? "it" : "them")."
         case .remove(let device):
             // A device that was never seen in iCloud has no time to say, so the warning begins with the advice alone.
             let keep = "If you still use it, keep it.\n\nIf TouchSafe opens on it again, it erases its items, pictures, files and Access PIN, unless something there never reached your other devices."
@@ -55,8 +63,8 @@ extension CloudDesk.Question {
             return "It was used \(when). "+keep
         }
     }
-    var stay: String { switch self { case .off: return "Leave It On"; case .remove: return "Keep It"; case .startOver, .changeKey, .oldItems, .oldItemsWithout: return "Cancel" } }
-    var go: String { switch self { case .off: return "Keep the iCloud Copy"; case .remove: return "Remove"; case .startOver: return "Start Over"; case .changeKey: return "Change Key"; case .oldItems(let key): return key.unread.count == 0 ? "Get My Items" : "Go On Without \(key.unread.count == 1 ? "It" : "Them")"; case .oldItemsWithout(_,let names): return names.count == 1 ? "Get Them Without It" : "Get Them Without These" } }
+    var stay: String { switch self { case .off: return "Leave It On"; case .remove: return "Keep It"; case .startOver, .startOverWithout, .changeKey, .oldItems, .oldItemsWithout, .backWithout: return "Cancel" } }
+    var go: String { switch self { case .off: return "Keep the iCloud Copy"; case .remove: return "Remove"; case .startOver, .startOverWithout: return "Start Over"; case .changeKey: return "Change Key"; case .oldItems(let key): return key.unread.count == 0 ? "Get My Items" : "Go On Without \(key.unread.count == 1 ? "It" : "Them")"; case .oldItemsWithout(_,let names): return names.count == 1 ? "Get Them Without It" : "Get Them Without These"; case .backWithout(_,_,let away): return away.ids.count == 1 ? "Get It Without This" : "Get It Without These" } }
     // A second way to go, beside `go`: for turning iCloud off, Delete the iCloud Copy, which has a page of its own.
     var other: String? { self == .off ? "Delete the iCloud Copy" : nil }
 }
@@ -360,10 +368,11 @@ extension AppModel {
                     try self.still(here)
                     self.desk.erase = check
                 }
-            case .startOver: try await self.startOverCloud()
+            case .startOver, .startOverWithout: try await self.startOverCloud()
             case .changeKey: try await self.changeKey(here)
             case .oldItems(let key): try await self.getOldItems(key,without:false,here)
             case .oldItemsWithout(let key,_): try await self.getOldItems(key,without:true,here)
+            case .backWithout(let item,let copy,let away): try await self.bringBack(item,copy,without:away.ids,here)
             }
         }
     }
@@ -488,14 +497,22 @@ extension AppModel {
         return list
     }
     func bring(_ item: Item,from copy: DailyCopy) async {
-        await work { here in
-            // Its pictures may still have to come from iCloud, which can take half a minute for each.
-            let back = try await self.untilLock { try await here.session.bring(item.id,from:copy) }, trash = await here.session.trash()
-            guard self.show(back.items,trash,readIn:here) else { return }
-            self.desk.page = nil; self.settings = false; self.path = [item.id]
-            self.say(back.missing.isEmpty ? "\(item.shownTitle) is back" : "\(item.shownTitle) is back without \(back.missing.count == 1 ? "1 picture that was" : "\(back.missing.count) pictures that were") deleted for good")
-            self.syncNow()
+        await work { here in try await self.bringBack(item,copy,without:[],here) }
+    }
+    // `without`: the pictures and files that the person goes on without, by their question. One more that is missing asks again.
+    private func bringBack(_ item: Item,_ copy: DailyCopy,without: Set<UUID>,_ here: Here) async throws {
+        let back: Brought
+        // Its pictures may still have to come from iCloud, which can take half a minute.
+        do { back = try await untilLock { try await here.session.bring(item.id,from:copy,without:without) } } catch let away as PicturesAway {
+            try still(here)
+            desk.question = .backWithout(item,copy,away)
+            return
         }
+        let trash = await here.session.trash()
+        guard show(back.items,trash,readIn:here) else { return }
+        desk.page = nil; settings = false; path = [item.id]
+        say(back.words(item.shownTitle))
+        syncNow()
     }
     // Why a picture does not open here, in plain words
     func place(_ photo: UUID) -> PhotoPlace? { desk.status.away[photo] }

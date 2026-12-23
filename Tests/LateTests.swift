@@ -78,7 +78,7 @@ private struct HeldSession: VaultSession {
     func remove(device: UUID) async throws { try await after("remove") { try await inner.remove(device:device) } }
     func copies() async -> [DailyCopy] { await after("copies") { await inner.copies() } }
     func items(in copy: DailyCopy) async throws -> [Item] { try await after("items in a copy") { try await inner.items(in:copy) } }
-    func bring(_ item: UUID,from copy: DailyCopy) async throws -> Brought { try await hold.arrive("bring"); return try await after("bring") { try await inner.bring(item,from:copy) } }
+    func bring(_ item: UUID,from copy: DailyCopy,without: Set<UUID>) async throws -> Brought { try await hold.arrive("bring"); return try await after("bring") { try await inner.bring(item,from:copy,without:without) } }
     func oldItems(_ key: OldKey,without: Bool,while pass: StepPass) async throws -> OldItems { try await hold.arrive("oldItems"); return try await after("oldItems") { try await inner.oldItems(key,without:without,while:pass) } }
     func eraseCheck() async -> EraseCheck { await after("eraseCheck") { await inner.eraseCheck() } }
     func eraseCloud() async throws -> Erased { try await after("eraseCloud") { try await inner.eraseCloud() } }
@@ -229,6 +229,7 @@ extension LateCase.World {
         LateCase(name:"Daily Backups",at:["copies"],world:.two,ready:{ m in m.settings = true },run:{ m in m.openCopies() }),
         LateCase(name:"One daily backup",at:["items in a copy"],world:.two,ready:onBackups,run:{ m in let list = await m.items(in:copy!); try expect(list == nil,"the items of a backup came out after the lock") }),
         LateCase(name:"Bring an item back",at:["bring","trash"],world:.two,ready:onBackups,run:{ m in await m.bring(item!,from:copy!) },kept:{ m,_ in title(m,"Birch") != nil }),
+        LateCase(name:"Bring an item back without a picture",at:["bring","trash"],world:.two,ready:{ m in try await onBackups(m); m.desk.question = .backWithout(item!,copy!,PicturesAway(names:["Front picture of Birch"])) },run:{ m in await m.answerCloud() },kept:{ m,_ in title(m,"Birch") != nil }),
         LateCase(name:"Turn Off iCloud",at:["disconnect","cloud"],world:.two,ready:{ m in m.settings = true; m.desk.question = .off },run:{ m in await m.answerCloud() },kept:{ m,_ in await m.backupPassword() == nil }),
         LateCase(name:"Change Key",at:["newKey","changeKey","cloud"],world:.two,ready:{ m in m.settings = true; m.desk.page = .password; m.desk.question = .changeKey },run:{ m in await m.answerCloud() },
                  kept:{ m,at in (await m.backupPassword() == lateSecret.password) == (at == "newKey") }),

@@ -6,6 +6,8 @@ import AppKit
     private static func first(_ o: Offscreen,_ kind: Kind = .card) -> Item { o.model.items.first { $0.kind == kind && !$0.photos.isEmpty }! }
     private static func filed(_ o: Offscreen) -> Item { o.model.items.first { !$0.files.isEmpty }! }
     private static func page(_ o: Offscreen) async throws { if let table = try? DemoPictures.card(Demo.full[0],.front,onTable:true), let form = o.model.form { await o.model.cut(table,into:form) } }
+    // The note below the list, without the page that opens by itself
+    private static func note(_ o: Offscreen) async { await o.until("the note") { o.model.desk.status.problem != nil }; o.model.desk.page = nil }
     private static func read(_ o: Offscreen) async {
         o.model.add()
         guard let form = o.model.form, let pages = try? DemoPictures.pages(.card) else { return }
@@ -93,6 +95,10 @@ import AppKit
             if let other = o.model.desk.devices.first(where:{ !$0.isThis && $0.lastSeen != nil }) { o.model.desk.question = .remove(other) }
         },sky:.on),
         Screen(name:"cloud-copies",scenario:.mixed,go:{ o in o.model.openCopies(); await o.until("the copies") { o.model.desk.page == .copies && !o.model.desk.loading } },sky:.on),
+        Screen(name:"cloud-copies-without",scenario:.mixed,go:{ o in
+            o.model.openCopies(); await o.until("the copies") { o.model.desk.page == .copies && !o.model.desk.loading }
+            if let copy = o.model.desk.copies.first { o.model.desk.question = .backWithout(Demo.lost,copy,PicturesAway(names:["Front picture of \(Demo.lost.title)"],damaged:["Back picture of \(Demo.lost.title)"],ids:[UUID(),UUID()])) }
+        },sky:.on),
         Screen(name:"cloud-off",scenario:.mixed,go:{ o in o.model.desk.question = .off },sky:.on),
         Screen(name:"cloud-erase",scenario:.mixed,go:{ o in o.model.openErase(); await o.until("the check") { o.model.desk.erase != nil } },sky:.on),
         Screen(name:"cloud-erase-free",scenario:.mixed,go:{ o in o.model.openErase(); await o.until("the check") { o.model.desk.erase != nil } },sky:.alone),
@@ -124,6 +130,21 @@ import AppKit
         Screen(name:"largest-card",scenario:.mixed,go:{ o in o.model.path = [first(o).id] },step:5),
         Screen(name:"largest-edit",scenario:.mixed,go:{ o in o.model.edit(first(o).id) },step:5),
         Screen(name:"cloud-note",scenario:.mixed,go:{ o in await o.until("the note") { o.model.desk.status.problem != nil } },sky:.offline),
+        Screen(name:"note-foreign",scenario:.mixed,go:note,sky:.foreign),
+        Screen(name:"small-note-behind",scenario:.mixed,go:note,sky:.behind,size:SafeWindow.least),
+        Screen(name:"largest-note-foreign",scenario:.mixed,go:note,step:5,sky:.foreign),
+        Screen(name:"largest-note-behind",scenario:.mixed,go:note,step:5,sky:.behind),
+        Screen(name:"largest-note-small",scenario:.mixed,go:note,step:5,sky:.behind,size:SafeWindow.least),
+        Screen(name:"largest-key-foreign",scenario:.mixed,go:{ o in o.model.desk.page = .connect },step:5,sky:.foreign),
+        Screen(name:"largest-key-typed",scenario:.mixed,go:{ o in o.model.desk.page = .connect },step:5,sky:.typed),
+        Screen(name:"largest-key-small",scenario:.mixed,go:{ o in o.model.desk.page = .connect },step:5,sky:.foreign,size:SafeWindow.least),
+        Screen(name:"largest-key-small-typed",scenario:.mixed,go:{ o in o.model.desk.page = .connect },step:5,sky:.typed,size:SafeWindow.least),
+        Screen(name:"small-key",scenario:.mixed,go:{ o in o.model.desk.page = .connect },sky:.typed,size:SafeWindow.least),
+        Screen(name:"small-key-foreign",scenario:.mixed,go:{ o in o.model.desk.page = .connect },sky:.foreign,size:SafeWindow.least),
+        Screen(name:"key-foreign",scenario:.mixed,go:{ o in o.model.desk.page = .connect },sky:.foreign),
+        Screen(name:"largest-new-face",scenario:.mixed,go:{ o in await o.until("the question") { o.model.asksBackupPassword } },opens:false,step:5,sky:.newFace,size:SafeWindow.least),
+        Screen(name:"largest-off",scenario:.mixed,go:{ o in o.model.desk.question = .off },step:5,sky:.on),
+        Screen(name:"largest-off-small",scenario:.mixed,go:{ o in o.model.desk.question = .off },step:5,sky:.on,size:SafeWindow.least),
         Screen(name:"small-card",scenario:.mixed,go:{ o in o.model.path = [first(o).id] },size:NSSize(width:740,height:520)),
         Screen(name:"small-edit",scenario:.mixed,go:{ o in o.model.edit(first(o).id) },size:NSSize(width:740,height:520)),
         Screen(name:"small-people",scenario:.full,go:{ o in await o.model.showPeople(.shareSent); await o.until("the share") { o.model.people.outgoing != nil } },size:NSSize(width:740,height:520)),

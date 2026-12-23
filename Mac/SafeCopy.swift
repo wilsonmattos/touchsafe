@@ -46,6 +46,7 @@ import Foundation
     // remembered until then, so the next start erases it when the app ends in the middle (Remembered.eraseCopyFolders).
     nonisolated static func place(_ data: Data,_ target: URL) throws {
         let files = FileManager.default
+        Remembered.waitForErased(beside:target)
         let aside = try files.url(for:.itemReplacementDirectory,in:.userDomainMask,appropriateFor:target,create:true).appendingPathComponent(Remembered.newCopyName(),isDirectory:true)
         Remembered.copyFolder(aside,isThere:true)
         defer { Remembered.eraseCopyFolder(aside) }

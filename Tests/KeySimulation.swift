@@ -43,7 +43,9 @@ final class KeySimulation {
             private let lock = NSLock()
             private var n = 0
             func next() -> TimeInterval { lock.withLock { n += 1; return TimeInterval(n*3) } }
+            var now: Int { lock.withLock { n } }
         }
+        var looks: Int { ticks.now }
         // A start of the app: nothing that was only in memory is left.
         func start() async throws {
             await box?.leave()
@@ -62,9 +64,13 @@ final class KeySimulation {
     private var dice: Dice, devices: [Device] = [], secrets: [CloudSecret] = [], words = 0
     private var gone: Set<String> = []          // the titles of what a person deleted somewhere
     private var saved: [CloudSecret] = []       // the keys that some device kept, so a person can have written them down
-    private var waits = false, clocks = false, writesDown = false, twice = false, missed = false
+    private var waits = false, clocks = false, writesDown = false, twice = false, missed = false, crossed = false
+    // What a run begins with when its number says so. Every other run stays the one it was.
+    private enum Opening: UInt64 { case hops = 11, drawer, never, late }
+    private let opening: Opening?
+    private var never: Set<String> = []         // files that iCloud lists and that arrive on no device
     private(set) var log: [String] = [], counts: [String:Int] = [:]
-    private init(_ seed: UInt64) { dice = Dice(seed) }
+    private init(_ seed: UInt64) { dice = Dice(seed); crossed = seed%10 == 7; opening = Opening(rawValue:seed%50) }
 
     static func run(_ seed: UInt64) async -> (wrong: Wrong?,log: [String],counts: [String:Int]) {
         let run = KeySimulation(seed)
@@ -158,6 +164,7 @@ final class KeySimulation {
             try now.data.write(to:url(now.path)); d.known[id] = now
             if !all, dice.chance(15) { d.sky.late.insert(now.path) }
         }
+        d.sky.late.subtract(never); for file in d.known.values where never.contains(file.path) { d.sky.late.insert(file.path) }
     }
     private func carry(_ d: Device,all: Bool = false) async throws {
         try send(d); try bring(d,all:all)
@@ -172,13 +179,19 @@ final class KeySimulation {
 
     private func finding(_ d: Device,_ own: Data?) async -> CloudFinding {
         // With waits the page is read when it says nothing new for a while: two minutes pass in 40 looks.
-        let waits = d.waits
+        let waits = d.waits, stays = !never.isEmpty
         let reader = Task { () -> CloudFinding in
             var last = CloudFinding.looking
-            for await each in d.box.search(own) { last = each; if !waits, each != .looking { break } }
+            for await each in d.box.search(own) { last = each; if case .downloading = each, stays { continue }; if !waits, each != .looking { break } }
             return last
         }
-        let end = Task { try? await Task.sleep(for:.milliseconds(waits ? 400 : 250)); reader.cancel() }
+        // With a file that never comes the page says something else only after those two minutes, also where 40 looks take longer.
+        let from = d.looks, long = waits && !never.isEmpty
+        let end = Task {
+            try? await Task.sleep(for:.milliseconds(waits ? 400 : 250))
+            for _ in 0..<2000 where long && d.looks < from+50 { try? await Task.sleep(for:.milliseconds(5)) }
+            reader.cancel()
+        }
         defer { end.cancel() }
         return await reader.value
     }
@@ -186,6 +199,13 @@ final class KeySimulation {
         words += 1
         _ = try await d.visit.save(demoCard("Item \(words)"),adding:[demoPhoto("item \(words)",size:300)])
         say(d,"saves item \(words)"); count("an item saved")
+    }
+    // A picture or other words for an item that others have too
+    private func edit(_ d: Device) async throws {
+        guard var item = dice.pick(await d.visit.items().sorted { $0.title < $1.title }) else { return }
+        words += 1; let picture = dice.chance(60)
+        if !picture { item.fields[.notes] = "words \(words)" }
+        _ = try await d.visit.save(item,adding:picture ? [demoPhoto("more \(words)",.back,size:300)] : []); say(d,"changes \(item.title)\(picture ? ", a picture" : "")"); count("an item changed")
     }
     private func key(_ d: Device) async -> CloudSecret? { let password = await d.visit.backupPassword(); return secrets.first { $0.password == password } }
     private func note(_ made: CloudSecret) { if !secrets.contains(made) { secrets.append(made) } }
@@ -223,16 +243,35 @@ final class KeySimulation {
             if now.replaced || now.probably { throw Wrong(check:"a replaced key is taken",message:"device \(d.number), \(what): \(name(salt)), \(now.replaced ? "for certain" : "probably")") }
         }
     }
-    private func sync(_ d: Device) async throws { _ = await d.visit.sync(); try judgeUse(d,"a visit to iCloud") }
+    // Its last round can take a key too, judged before anything that comes after it.
+    private func turnOff(_ d: Device) async throws { try await d.visit.disconnect(); try judgeUse(d,"turning iCloud off") }
+    private func sync(_ d: Device) async throws {
+        let visit = d.visit!, done = Switch(), round = Task { _ = await visit.sync(); done.on = true }
+        // Most take milliseconds. One that goes on from key to key would never end.
+        for n in 0..<4000 where !done.on { try await Task.sleep(for:.milliseconds(n < 200 ? 1 : 5)) }
+        guard done.on else { throw Wrong(check:"a visit never ends",message:"device \(d.number), keys \(d.trail.take().suffix(8).map { name($0) })") }
+        await round.value; try judgeUse(d,"a visit to iCloud")
+    }
     // What Get My Items has to bring, worked out here once more: the list of all files at the top that this key opens, without
     // what this device has any record of.
-    private func missing(_ key: CloudSecret,_ d: Device) throws -> [String] {
+    private func missing(_ key: CloudSecret,_ d: Device) throws -> (titles: [String],old: VaultBody?,mine: VaultBody) {
         var all: VaultBody?
         for (path,data) in try local(d).sorted(by:{ $0.key < $1.key }) where CloudName.device(in:path) != nil && !d.sky.late.contains(path) {
             if case .json(let json) = CloudFile.open(data,key:key.key) { let body = try News(json).body; all = all?.joined(body) ?? body }
         }
         let mine = try d.vault.saved()
-        return (all?.list ?? []).filter { mine.record($0.id) == nil }.map(\.title).sorted()
+        return ((all?.list ?? []).filter { mine.record($0.id) == nil }.map(\.title).sorted(),all,mine)
+    }
+    // Get My Items leaves an item that is here as it is. So the vault may not say afterward that it knows a version or a picture
+    // of it that it never saw: a deletion or an edit here would take that along without a question.
+    private func judgeClaims(_ d: Device,_ old: VaultBody?,_ before: VaultBody) throws {
+        let after = try d.vault.saved()
+        for item in old?.items ?? [] where before.record(item.id) != nil {
+            for mark in item.marks.union(item.photos.map(\.added.mark)) where !before.seen.covers(mark) {
+                count("Get My Items left a version behind")
+                if after.seen.covers(mark) { throw Wrong(check:"it claims to know what it did not get",message:"device \(d.number), \(item.title)") }
+            }
+        }
     }
     private func delete(_ d: Device) async throws {
         guard let item = dice.pick(await d.visit.items().sorted { $0.title < $1.title }) else { return }
@@ -255,6 +294,10 @@ final class KeySimulation {
         let status = await d.visit.cloud(), own = status.older?.own
         if status.on, own == nil { return }
         let page = await finding(d,own)
+        // The page stays open while the person acts, so the time that it has looked stays too.
+        let open = never.isEmpty ? nil : Task { for await _ in d.box.search(own) {} }
+        defer { open?.cancel() }
+        if waits, open != nil { let from = d.looks; for _ in 0..<2000 where d.looks < from+45 { try? await Task.sleep(for:.milliseconds(5)) } }
         // What the person types may be refused only for a reason.
         func fair(_ typed: CloudSecret?,_ said: String) async throws {
             guard let typed, page != .looking, !said.hasPrefix("iCloud") else { return }
@@ -268,9 +311,10 @@ final class KeySimulation {
                 _ = try await d.visit.connect(secret)
                 say(d,"connects with \(name(secret.salt)), \(typed == nil ? "one touch" : "typed")"); count(typed == nil ? "connected with one touch" : "connected with a typed key"); return true
             } catch let wrong as Wrong { throw wrong } catch let old as OldKey {
-                let want = try missing(typed!,d), before = await d.visit.items().map(\.title), said = try? await d.visit.oldItems(old,without:true,while:StepPass())
+                let (want,all,mine) = try missing(typed!,d), before = await d.visit.items().map(\.title), said = try? await d.visit.oldItems(old,without:true,while:StepPass())
                 let after = await d.visit.items().map(\.title).sorted(), on = await d.visit.cloud().on
                 if said == nil || on || after != (before+want).sorted() || said!.items.sorted() != want { throw Wrong(check:"Get My Items",message:"device \(d.number): on \(on), had \(before.sorted()), has \(after), should have brought \(want), says \(said?.items ?? ["nothing"])") }
+                try judgeClaims(d,all,mine); if !want.isEmpty { count("Get My Items brought something") }
                 say(d,"gets \(said!.items.count) items with \(name(typed?.salt)), which was \(old.certain ? "" : "probably ")replaced"); count("Get My Items"); return false
             } catch { try await fair(typed,error.localizedDescription); say(d,"  \(typed.map { name($0.salt) } ?? "one touch"): \(error.localizedDescription.prefix(50))"); return false }
         }
@@ -301,7 +345,7 @@ final class KeySimulation {
         }
         // Nobody has it: the ways out that the page names.
         if wise, own != nil, !status.leftBehind { try await removeLost(d) }
-        if status.leftBehind || status.keyChanged || status.foreign, wise || dice.chance(20) { try await d.visit.disconnect(); say(d,"turns iCloud off, as the page says"); count("the way out of a device left behind") }
+        if status.leftBehind || status.keyChanged || status.foreign, wise || dice.chance(20) { try await turnOff(d); say(d,"turns iCloud off, as the page says"); count("the way out of a device left behind") }
     }
     private func removeLost(_ d: Device) async throws {
         var here = Set<UUID>(); for each in devices where each.alive { here.insert(try each.vault.saved().device) }
@@ -330,7 +374,9 @@ final class KeySimulation {
     // Left to chance this comes together once in hundreds of runs: no iCloud Keychain, one device turns iCloud off, another one
     // changes the key two times, or once, and the first one's old key is typed there or on a new device.
     private func changedTwice(_ first: CloudSecret) async throws {
-        let (a,b) = (devices[0],devices[1]); try await b.visit.disconnect(); try send(b); say(b,"turns iCloud off")
+        let (a,b) = (devices[0],devices[1]); try await turnOff(b); try send(b); say(b,"turns iCloud off")
+        // A third one goes on with the old key, and what it does reaches iCloud before it hears of a change.
+        if devices.count > 2, dice.chance(70) { let c = devices[2]; try await edit(c); try await save(c); try await carry(c,all:true); try await sync(c); try send(c) }
         for _ in 0..<(dice.chance(75) ? 2 : 1) {
             made(on:a); let new = try await a.box.newKey(); kept(new); try await a.visit.changeKey(new); say(a,"changes the key to \(name(new.salt))")
             for _ in 0..<2 { try await carry(a,all:true); try await sync(a); try send(a) }
@@ -349,6 +395,75 @@ final class KeySimulation {
         }
         try await carry(b,all:dice.chance(60)); try await sync(b); try send(b); count("a connected device missed two changes")
     }
+    private func changes(_ d: Device,to made: CloudSecret? = nil) async throws {
+        self.made(on:d); let new: CloudSecret; if let made { new = made } else { new = try await d.box.newKey() }
+        kept(new); try await d.visit.changeKey(new); ring += d.chain.all.filter { !ring.contains($0) }; say(d,"changes the key to \(name(new.salt))")
+    }
+    private func has(_ d: Device,_ key: CloudSecret?,_ check: String) async throws { let now = await self.key(d); if now != key { throw Wrong(check:check,message:"device \(d.number) has \(name(now?.salt)), not \(name(key?.salt))") } }
+    private func comes(_ d: Device) async throws { try await carry(d,all:true); try await sync(d); try send(d) }
+    // Two devices wrote a note about this key, and iCloud keeps the one that came second in the place of the other.
+    private func swapNotes(_ key: CloudSecret) throws {
+        let place = CloudName.keyNote(key.salt), notes = files.filter { $0.value.path.hasPrefix(place) }.sorted { $0.value.path.count < $1.value.path.count }
+        guard notes.count == 2, notes[0].value.path == place else { throw Wrong(check:"the runs",message:"\(notes.count) notes about one key") }
+        (files[notes[0].key]!.data,files[notes[1].key]!.data) = (notes[1].value.data,notes[0].value.data)
+    }
+    private func open(_ first: CloudSecret) async throws {
+        let (a,b,c) = (devices[0],devices[1],devices[2])
+        switch opening! {
+        // A changes the key three times, C stays with the first of them, and B, whose own change lost, went to the last one. Then
+        // the note in between is away after a new start.
+        case .hops:
+            try await changes(b); try await changes(a); try await sync(a); try send(a); let k1 = await key(a)!; try await comes(c); try await has(c,k1,"the runs")
+            for _ in 0..<2 { try await changes(a); try await sync(a); try send(a); try await comes(b); try await has(b,await key(a),"the runs") }
+            // Nor is A's file here, so nobody else shows B's key.
+            let k3 = await key(b), note = b.sky.url.appendingPathComponent(CloudName.keyNote(k1.salt)), data = try Data(contentsOf:note), other = CloudName.device(try a.vault.saved().device); count("a note in between away after a new start")
+            try FileManager.default.removeItem(at:note); b.sky.late.insert(other)
+            for _ in 0..<3 { try await b.start(); try await Task.sleep(for:.milliseconds(12)); try await sync(b); try await has(b,k3,"a device went back") }
+            try data.write(to:note); b.sky.late.remove(other)
+        // A made its change first and was in a drawer. B changed the key three times, and C followed.
+        case .drawer:
+            made(on:a); let k1 = try await a.box.newKey()
+            for _ in 0..<3 { try await changes(b); try await sync(b); try send(b); try await comes(c) }
+            let m3 = await key(b); try await has(c,m3,"the runs"); try await changes(a,to:k1); try await sync(a); try send(a); try swapNotes(first); count("a device from a drawer")
+            for _ in 0..<3 { try await comes(b); try await has(b,m3,"it left those that followed it") }
+        // C is lost, and its file is listed and never arrives.
+        case .never:
+            try await save(c); try await comes(c); c.alive = false; for d in [a,b] { try await comes(d) }
+            never = [CloudName.device(try c.vault.saved().device)]; say(c,"is lost, and its file does not arrive anymore"); count("a listed file that never arrives")
+        // C took B's key, which lost to A's, and is gone. Its file comes when that key is over: with an item and a deletion.
+        case .late:
+            let path = CloudName.device(try c.vault.saved().device), title = await a.visit.items().map(\.title).sorted()[0]
+            try await changes(b); try await sync(b); try send(b); try await comes(c); try await has(c,await key(b),"the runs")
+            files = files.filter { $0.value.path != path }; c.alive = false
+            try await changes(a); try await sync(a); try send(a); try swapNotes(first); for _ in 0..<3 { try await comes(b); try await comes(a) }
+            try await has(b,await key(a),"the runs"); guard try b.vault.saved().own.counting.isEmpty else { throw Wrong(check:"the runs",message:"the key is not over") }
+            try await save(c); let new = "Item \(words)"; if let item = await c.visit.items().first(where:{ $0.title == title }) { _ = try await c.visit.change(.delete(item)) }
+            try await sync(c); for (name,data) in try local(c) where name == path || CloudName.photo(in:name) != nil { _ = add(name,data) }
+            say(c,"is lost, and its file comes late"); count("a late file with a key that is over"); try await comes(b)
+            let titles = await b.visit.items().map(\.title); if !titles.contains(new) || !titles.contains(title) { throw Wrong(check:"a late file",message:"\(titles.sorted()), without \(new) or \(title)") }
+            gone.insert(title)          // a person can still give everybody that key by a touch, and then its deletion counts
+        }
+    }
+    // Two changes of one device lost, each to one that was changed again: B changes K0 to M and M to another one, A changes K0 two
+    // times, and C, which had taken M, changes that two times. iCloud keeps the notes of A and C.
+    private func bothLost(_ first: CloudSecret) async throws {
+        let (a,b,c) = (devices[0],devices[1],devices[2])
+        try await changes(b); try await sync(b); try send(b); try await carry(c,all:true); try await sync(c); try send(c)
+        guard await key(c) == key(b) else { throw Wrong(check:"the runs",message:"the third device did not take the first change") }
+        try await changes(b)                                                                             // iCloud hears of it later
+        for each in dice.chance(50) ? [a,c] : [c,a] { for _ in 0..<2 { try await changes(each); try await sync(each); try send(each) } }        // neither has heard of the other
+        // B's note about K0 came first, and iCloud keeps A's in its place.
+        try swapNotes(first)
+        for _ in 0..<2 { try await carry(b,all:true); try await sync(b); try send(b) }; count("both changes of one device lost")
+        // Another change on B before the others have come together: it stays, also after a new start.
+        guard dice.chance(50) else { return }
+        try await changes(b); let new = await key(b); count("changed again after both were lost")
+        for n in 0..<3 {
+            if n == 1 { try await b.start() }
+            try await carry(b,all:true); try await sync(b); try send(b)
+            if await key(b) != new { throw Wrong(check:"a change of the key is undone",message:"device \(b.number) has \(name(await key(b)?.salt)), not \(name(new?.salt))") }
+        }
+    }
     private func visit(_ d: Device) async throws {
         try await carry(d); try await sync(d); try send(d)
         let status = await d.visit.cloud(); say(d,"visit: \(name(await key(d)?.salt))\(status.problem.map { ", "+$0.prefix(60) } ?? "")")
@@ -356,31 +471,36 @@ final class KeySimulation {
 
     // MARK: The run
 
-    private func device(_ n: Int) throws -> Device { try Device(n,keychain:(dice.chance(60) || missed) && !twice,waits:waits,ahead:clocks ? TimeInterval(dice.pick([-400,-1,0,0,30])!)*86_400 : 0) }
+    private func device(_ n: Int) throws -> Device { try Device(n,keychain:(dice.chance(60) || missed) && !twice || crossed || opening != nil && opening != .never,waits:waits,ahead:clocks ? TimeInterval(dice.pick([-400,-1,0,0,30])!)*86_400 : 0) }
     private func all() async throws {
-        waits = dice.chance(25); clocks = dice.chance(30); writesDown = dice.chance(50); twice = dice.chance(20); missed = !twice && dice.chance(15)
+        waits = dice.chance(25); clocks = dice.chance(30); writesDown = dice.chance(50); twice = dice.chance(30); missed = !twice && dice.chance(15)
+        if crossed || opening != nil { (twice,missed) = (false,false) }
+        if opening == .never { waits = dice.chance(50) }        // with and without the wait of the app, and with and without iCloud Keychain
         defer { CloudFile.clock = { Date() } }
         let first = try CloudFile.new(); kept(first)
-        for n in 0..<(2+dice.below(2)) {
+        for n in 0..<(twice || crossed || opening != nil ? 3 : 2+dice.below(2)) {
             let d = try device(n); devices.append(d); try await d.start()
             _ = try await d.visit.connect(first); try await save(d)
         }
         for _ in 0..<3 { for d in devices { try await carry(d,all:true); try await sync(d); try send(d) } }
         if twice { try await changedTwice(first) }
         if missed { try await missedTwo() }
+        if crossed { try await bothLost(first) }
+        if opening != nil { try await open(first) }
         for _ in 0..<(12+dice.below(16)) {
             let living = devices.filter(\.alive), d = dice.pick(living)!
             switch dice.below(100) {
             case 0..<34: try await visit(d)
             case 34..<54: try await carry(d); try await answer(d,wise:false); try await sync(d); try send(d)
-            case 54..<60: try await save(d)
+            case 54..<57: try await save(d)
+            case 57..<60: try await edit(d)
             case 60..<62: try await delete(d)
             case 62..<74: try await change(d)
-            case 74..<80: if await d.visit.cloud().on { try await d.visit.disconnect(); say(d,"turns iCloud off"); count("iCloud turned off") }
+            case 74..<80: if await d.visit.cloud().on { try await turnOff(d); say(d,"turns iCloud off"); count("iCloud turned off") }
             case 80..<88:
                 // Somebody who lost the key, on a device that is not connected.
                 try await carry(d)
-                if await d.visit.cloud().on { try await d.visit.disconnect(); say(d,"turns iCloud off") }
+                if await d.visit.cloud().on { try await turnOff(d); say(d,"turns iCloud off") }
                 switch await finding(d,nil) { case .needsPassword, .unproven, .missing, .asksPassword, .ready: try await startOver(d); default: break }
                 try send(d)
             case 88..<92: if living.count < 4 { let new = try device(devices.count); devices.append(new); try await new.start(); try await save(new); say(new,"is new"); count("a new device") }
@@ -452,7 +572,8 @@ enum KeyRuns {
         let rounds = CloudFile.rounds; CloudFile.rounds = 1; defer { CloudFile.rounds = rounds }
         var wrong: [(UInt64,Wrong,[String])] = [], counts: [String:Int] = [:]
         for seed in seeds {
-            let one = await KeySimulation.run(seed)
+            let start = ContinuousClock.now, one = await KeySimulation.run(seed)
+            if ProcessInfo.processInfo.environment["SEEDS"] != nil { print("       seed \(seed) took \((ContinuousClock.now-start).components.seconds) s"); fflush(stdout) }
             counts.merge(one.counts,uniquingKeysWith:+)
             if let found = one.wrong { wrong.append((seed,found,one.log)); print("seed \(seed): \(found.check): \(found.message)"); fflush(stdout); if wrong.count >= enough { break } }
         }

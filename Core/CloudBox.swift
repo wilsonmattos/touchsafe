@@ -35,6 +35,9 @@ final class CloudBox: CloudService, @unchecked Sendable {
     private var startedOver: String?                // the folder of this device's own Start Over, until its new key is kept
     private var nexts: [Data:Data] = [:]            // a Recovery Key that the person changed, by its salt, and the salt of the one after it
     private var heard: [Data:Data] = [:]            // the same, from a note in a folder of a Start Over
+    private var idle: Set<Data> = []                // keys whose note names the key itself, and so says nothing, see noteNext
+    // For how long this app has looked, also over a lock, and since when each of these keys is waited for, see overdue
+    private var total: TimeInterval = 0, since: [Data:TimeInterval] = [:]
     private var leads: [Data:Data] = [:]            // this device's own key and the one that won over it, see follows
     private var opened: [Data:Data] = [:]           // a password and a note that were tried, as a fingerprint, and the salt in it. Empty: it does not open
 
@@ -93,7 +96,7 @@ final class CloudBox: CloudService, @unchecked Sendable {
         watch()
         // Time while the system had paused the app does not count as looking.
         let now = clock()
-        if let last = last { looked += min(max(now-last,0),3) }
+        if let last = last { let time = min(max(now-last,0),3); looked += time; total += time }
         last = now
         let names = names(folder)
         // A list can be finished and empty because a new device has not caught up.
@@ -296,8 +299,9 @@ final class CloudBox: CloudService, @unchecked Sendable {
     // `certain`: a Start Over set a file of it aside, or the notes lead from it to a key that is known to exist.
     // `inferred`: its note names a key that is nowhere and was changed again, which only that key could read, and a device file
     // at the top has a key that none of these notes names. That one is probably the newest, and can be a stranger's.
-    // `late`: a note about it is not here yet, or the key that it names may lock a file at the top that is not here. A note alone says nothing: the device that wrote it may be lost, and with it the
-    // only copy of the new key. Only `no` connects a device, or is offered to one.
+    // `late`: a note about it is not here yet, or the key that it names may lock a file at the top that is not here. That file is
+    // waited for up to `longest`: if it comes later with that key, the note leads on. A note alone says nothing: the device that
+    // wrote it may be lost, and with it the only copy of the new key. Only `no` connects a device, or is offered to one.
     private enum Replaced { case no, late, inferred, certain }
     // `key` is asked for only when there is a note.
     private func replaced(_ salt: Data,_ password: String,_ folder: URL,_ past: Past,key: () throws -> Data) -> Replaced {
@@ -308,8 +312,9 @@ final class CloudBox: CloudService, @unchecked Sendable {
             case .away: late = true
             case .closed: break
             case .next(let next):
+                guard next != salt else { idle.insert(salt); continue }
                 if name.hasPrefix("Keys/") { nexts[salt] = next } else if heard[salt] == nil { heard[salt] = next }
-                switch next == salt ? .no : followed(next,past,after:salt) { case .certain: return .certain; case .inferred: inferred = true; case .no, .late: if next != salt, past.topsAway { late = true } }
+                switch followed(next,past,after:salt) { case .certain: return .certain; case .inferred: inferred = true; case .no, .late: if past.topsAway, looked < longest { late = true } }
             }
         }
         return late ? .late : inferred ? .inferred : .no
@@ -318,11 +323,14 @@ final class CloudBox: CloudService, @unchecked Sendable {
         var at = salt, been: Set = [first]
         while been.insert(at).inserted {
             if past.seen.contains(at) { return .certain }
-            guard let next = nexts[at] ?? heard[at] else { return past.notes[at] != nil && !past.tops.subtracting(been).subtracting(past.aside).isEmpty ? .inferred : .no }
+            guard let next = nexts[at] ?? heard[at] else { return unread(at,past) && !past.tops.subtracting(been).subtracting(past.aside).isEmpty ? .inferred : .no }
             at = next
         }
         return .no
     }
+
+    // Whether a key was changed to one that is not known here: there is a note about it, and nothing here could read it.
+    private func unread(_ salt: Data,_ past: Past) -> Bool { past.notes[salt] != nil && nexts[salt] == nil && heard[salt] == nil && !idle.contains(salt) }
 
     private enum KeyChoice {
         case none                       // iCloud Keychain has no key that fits the files at the top, or none at all
@@ -345,11 +353,11 @@ final class CloudBox: CloudService, @unchecked Sendable {
         let tops = shelf.names.filter { CloudName.device(in:$0) != nil }.sorted(), shared = keys.load()
         let salts = tops.reduce(into:[String:Data]()) { $0[$1] = salt(folder,$1) }
         let past = past(folder,Set(salts.values),shared)
-        var good: [CloudKeys.Shared] = [], bad = past.aside.union(past.noted), late = past.late.count, lost = false
+        var good: [CloudKeys.Shared] = [], bad = past.aside.union(past.noted), unsure: Set<Data> = [], lost = false
         for each in shared {
             switch replaced(each.salt,each.password,folder,past,key:{ try CloudFile.derive(each.password,salt:each.salt) }) {
             case .certain, .inferred: bad.insert(each.salt); continue
-            case .late: late += 1
+            case .late: unsure.insert(each.salt); continue
             case .no: break
             }
             good.append(each)
@@ -358,10 +366,15 @@ final class CloudBox: CloudService, @unchecked Sendable {
         if let own {
             files = files.filter { name in salts[name].map { $0 != own } ?? false }
             good.removeAll { $0.salt == own }
-            let after = chain(own).union(leads[own].map { chain($0).union([$0]) } ?? []).subtracting([own])
+            // A note to a key that nobody has seen counts only beside a file with a newer key than this device's, see fate.
+            let next = nexts[own] ?? heard[own], leads = self.leads[own].map { chain($0).union([$0]) } ?? []
+            let led = next.map { followed($0,past,after:own) != .no } == true || salts.values.contains { CloudFile.isOlder(own,than:$0) && !past.aside.contains($0) }
+            let after = (led ? chain(own) : []).union(leads).subtracting([own])
             lost = isBehind(own,past) || !after.isEmpty
             if !isBehind(own,past) {
-                let counts: (Data) -> Bool = after.isEmpty ? { CloudFile.isOlder($0,than:own) } : after.contains
+                // When the notes break off at a key that is not here, a newer one of iCloud Keychain can be the last of them.
+                let open = after.contains { unread($0,past) }
+                let counts: (Data) -> Bool = after.isEmpty ? { CloudFile.isOlder($0,than:own) } : { after.contains($0) || open && CloudFile.isOlder(own,than:$0) }
                 let some = files.filter { counts(salts[$0]!) }
                 // None of those: this device missed more than one change, or no file with its own key is left. The person
                 // types what the other devices use.
@@ -369,12 +382,14 @@ final class CloudBox: CloudService, @unchecked Sendable {
                 good.removeAll { !counts($0.salt) }
             }
         }
-        func answer(_ key: KeyChoice) -> Choice { Choice(key:key,files:files,all:tops.count,good:good,past:past,late:late,lost:lost) }
-        if late > 0 { return answer(.wait) }
+        func answer(_ key: KeyChoice) -> Choice { Choice(key:key,files:files,all:tops.count,good:good,past:past,late:past.late.count+unsure.count,lost:lost) }
+        // A key whose own note never comes is never taken, and holds up another one that a file proves only for a while.
+        if !past.late.isEmpty || !unsure.isEmpty && looked < longest { return answer(.wait) }
         for each in good {
             let its = files.filter { salts[$0] == each.salt }
             if !its.isEmpty, opens(folder,its,each.password) { return answer(.take(each)) }
         }
+        if !unsure.isEmpty { return answer(.wait) }
         if !files.isEmpty { return answer(.none) }
         if tops.isEmpty, !past.left.isEmpty { return answer(.ask) }        // Start Over is offered again, as its message says
         if good.isEmpty { return answer(tops.isEmpty && !shared.isEmpty ? .replaced : .none) }
@@ -466,9 +481,11 @@ final class CloudBox: CloudService, @unchecked Sendable {
             if case .take(let newer) = found.key { connects = (try? faces.mayTake(newer.password)) == true }
             throw OldKey(password:opens.password,certain:gone == .certain,others:others.count,newest:others.compactMap { stamp(folder.appendingPathComponent($0)).date }.max(),unread:unread,connects:connects)
         }
-        if waiting > 0 { throw Problem(CloudWords.downloading) }
-        // Before the file that would prove it, only a key that iCloud Keychain has and that was not replaced is safe, on the person's word.
-        if found.files.isEmpty, let same = found.good.first(where:{ samePassword(typed,$0.password) }) {
+        if waiting > 0, looked < longest { throw Problem(CloudWords.downloading) }
+        // Before the file that would prove it, only a key that iCloud Keychain has and that was not replaced is safe, on the person's
+        // word. A file that is listed and did not come in all that time says no more than none, nor does one with a key that was
+        // changed and that iCloud Keychain does not have.
+        if found.files.allSatisfy({ salt(folder,$0).map { unread($0,found.past) } ?? true }), let same = found.good.first(where:{ samePassword(typed,$0.password) }) {
             faces.typed(same.password)
             return try made(same)
         }
@@ -537,8 +554,8 @@ final class CloudBox: CloudService, @unchecked Sendable {
     // What became of the Recovery Key of a connected device, in a Start Over or in Change Recovery Key elsewhere.
     // `behind`: a Start Over set it aside, or a key that came after it. `waits`: something that was set aside is not here yet, so it
     // cannot tell. `next`: the salt of the key that another device changed it to, once that key is known to exist.
-    // `aside`: a Start Over set device files aside, here or on another device.
-    struct Fate: Equatable, Sendable { var behind = false, waits = false, next: Data?, aside = false }
+    // `aside`: a Start Over set device files aside, here or on another device. `over`: the keys that it set aside, by a file or a note.
+    struct Fate: Equatable, Sendable { var behind = false, waits = false, next: Data?, aside = false, over: Set<Data> = [] }
     // `before`: the keys this device had, by their salts
     func fate(of secret: CloudSecret,_ mine: Set<UUID>,before: Set<Data>) async -> Fate {
         await run { [self] in
@@ -560,7 +577,7 @@ final class CloudBox: CloudService, @unchecked Sendable {
             let behind = isBehind(secret.salt,past)
             // Its own file there says it for certain, so that one is waited for as long as it takes. The others for a while.
             let waits = !behind && (!past.late.isDisjoint(with:mine) || (late || !past.late.isEmpty && !chain(secret.salt).isEmpty) && looked < longest)
-            return Fate(behind:behind,waits:waits,next:next,aside:!past.aside.isEmpty || !past.late.isEmpty)
+            return Fate(behind:behind,waits:waits,next:next,aside:!past.aside.isEmpty || !past.late.isEmpty,over:past.aside.union(past.noted))
         }
     }
     private func pastNow(_ folder: URL) -> Past {
@@ -568,8 +585,9 @@ final class CloudBox: CloudService, @unchecked Sendable {
     }
     private func isBehind(_ own: Data,_ past: Past) -> Bool { past.aside.contains(own) || !chain(own).isDisjoint(with:past.aside) }
     // Which of these keys, that lock files this device cannot open, were replaced: their devices have to take the new one, and
-    // nobody is asked to take theirs. `late`: something that would tell is not here yet.
-    func replaced(among salts: Set<Data>) async -> (salts: Set<Data>,late: Bool) {
+    // nobody is asked to take theirs. `late`: something that would tell is not here yet, see overdue. `earlier`: the keys that this
+    // device had, which open notes too.
+    func replaced(among salts: Set<Data>,_ earlier: [CloudSecret]) async -> (salts: Set<Data>,late: Bool) {
         await run { [self] in
             guard !salts.isEmpty, let folder = sight.folder() else { return ([],false) }
             let past = pastNow(folder), shared = keys.load()
@@ -577,14 +595,15 @@ final class CloudBox: CloudService, @unchecked Sendable {
             for salt in salts {
                 if past.aside.contains(salt) || past.noted.contains(salt) { gone.insert(salt); continue }
                 // Without the key the note cannot be read. That there is one says that a person changed this key.
-                guard let key = shared.first(where:{ $0.salt == salt }) else { if past.notes[salt] != nil { gone.insert(salt) }; continue }
-                switch replaced(salt,key.password,folder,past,key:{ try CloudFile.derive(key.password,salt:salt) }) {
+                let had = earlier.first { $0.salt == salt }
+                guard let password = had?.password ?? shared.first(where:{ $0.salt == salt })?.password else { if past.notes[salt] != nil { gone.insert(salt) }; continue }
+                switch replaced(salt,password,folder,past,key:{ try had?.key ?? CloudFile.derive(password,salt:salt) }) {
                 case .certain, .inferred: gone.insert(salt)
                 case .late: late = true
                 case .no: break
                 }
             }
-            return (gone,late && looked < longest)
+            return (gone,late)
         }
     }
     // The device files that could not go back after a Start Over that did not finish, see putBack.
@@ -592,21 +611,36 @@ final class CloudBox: CloudService, @unchecked Sendable {
     // The pictures in the folders of a Start Over, also in those that were set aside, by their IDs, each with its place. Only one
     // that an item still names, and that is not at the top, is ever read from there: its device may be gone.
     // The same one can lie in several: each place is tried, since iCloud may never bring one of them.
-    func leftPhotos() async -> [UUID:[String]] {
+    func leftPhotos() async -> [UUID:[String]] { await run { [self] in sight.folder().map(leftPhotos) ?? [:] } }
+    private func leftPhotos(_ folder: URL) -> [UUID:[String]] {
+        var names = listed.filter { CloudName.inFolder($0) != nil }
+        for top in (try? FileManager.default.contentsOfDirectory(atPath:folder.path)) ?? [] where top.hasPrefix(CloudName.notBackPrefix) || top.hasPrefix(CloudName.asidePrefix) {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath:folder.appendingPathComponent(top+"/Photos").path)) ?? [] { names.insert(CloudName.plain(top+"/Photos/"+name)) }
+        }
+        return names.sorted().reduce(into:[:]) { all,name in
+            if let id = CloudName.inFolder(name).flatMap({ CloudName.photo(in:$0.rest) }) { all[id,default:[]].append(name) }
+        }
+    }
+    // Every place where iCloud has a picture or file, by its ID, in the order in which they are tried: its own at the top, the
+    // doubles beside it that iCloud made of a second file with that name, such as "<ID> 2", and the folders of a Start Over.
+    func photoPlaces() async -> [UUID:[String]] {
         await run { [self] in
             guard let folder = sight.folder() else { return [:] }
-            var names = listed.filter { CloudName.inFolder($0) != nil }
-            for top in (try? FileManager.default.contentsOfDirectory(atPath:folder.path)) ?? [] where top.hasPrefix(CloudName.notBackPrefix) || top.hasPrefix(CloudName.asidePrefix) {
-                for name in (try? FileManager.default.contentsOfDirectory(atPath:folder.appendingPathComponent(top+"/Photos").path)) ?? [] { names.insert(CloudName.plain(top+"/Photos/"+name)) }
-            }
-            return names.sorted().reduce(into:[:]) { all,name in
-                if let id = CloudName.inFolder(name).flatMap({ CloudName.photo(in:$0.rest) }) { all[id,default:[]].append(name) }
-            }
+            let tops = names(folder).sorted().reduce(into:[UUID:[String]]()) { if let id = CloudName.photo(in:$1) { $0[id,default:[]].append($1) } }
+            return tops.merging(leftPhotos(folder)) { $0+$1 }
+        }
+    }
+    // Whether what would tell of these keys, or these files themselves, had all the time that it gets. A lock does not begin it anew: many visits are shorter.
+    func overdue(_ awaited: Set<Data>) async -> Bool {
+        await run { [self] in
+            since = awaited.reduce(into:[:]) { $0[$1] = since[$1] ?? total }
+            return since.values.allSatisfy { total-$0 >= longest }
         }
     }
     // Whether iCloud gave its whole list and had a moment to change it.
     func hasLooked() async -> Bool { await run { self.gathered && self.looked >= self.patience } }
-    // Only after iCloud gave its whole list and every device file is here: one that came later would stay outside.
+    // Only after iCloud gave its whole list, and while a device file is not here only after `longest`: it may never come, and this
+    // is the way out then. What becomes of that one, see settingAside.
     // The device files go first, so that a device of the old Recovery Key misses its own file before it misses a photo.
     // The new Recovery Key is made before anything moves, so nothing can fail after it. Whoever asked for it keeps the key in the
     // vault, or calls undoStartOver: never neither, or every device waits for a key that nobody has. `pass`: once it ended,
@@ -618,7 +652,7 @@ final class CloudBox: CloudService, @unchecked Sendable {
             let made = try await run { [self] () -> CloudSecret? in
                 guard pass.holds else { throw LockProblem.canceled }
                 guard let shelf = shelf(), let folder = sight.folder() else { throw Problem(CloudWords.off) }
-                guard shelf.complete, late(folder,shelf.names.filter { CloudName.device(in:$0) != nil }).isEmpty else { return nil }
+                guard shelf.complete, late(folder,shelf.names.filter { CloudName.device(in:$0) != nil }).isEmpty || looked >= longest else { return nil }
                 let made = try CloudFile.new()
                 guard pass.holds else { throw LockProblem.canceled }
                 startedOver = nil
@@ -666,7 +700,7 @@ final class CloudBox: CloudService, @unchecked Sendable {
             case .older: sight.fetch(url); return known
             case .newest, .unknown: break
             }
-            guard let data = try? readLimited(url), case .json(let json) = CloudFile.open(data,key:secret.key), let next = json.fields?["next"]?.data, next.count == 32 else { return known }
+            guard let data = try? readLimited(url), case .json(let json) = CloudFile.open(data,key:secret.key), let next = json.fields?["next"]?.data, next.count == 32, next != secret.salt else { return known }
             nexts[secret.salt] = next
             let left = copy == .newest && sight.left(url) == true
             if left {
@@ -685,14 +719,19 @@ final class CloudBox: CloudService, @unchecked Sendable {
     // keeps in its place wins, and the other device follows it, see CloudRound.visitCloud. Written beside it first, outside the folder
     // that iCloud sends, read back, and put in its place in one step that fails when the place is taken. One that iCloud
     // lists and that is not here yet is fetched, and nothing is written; so is a double of one. What the note there says now, as note(after:).
+    // The one exception: a note that names its own key, which up to version 1.6.3 could write when the key was changed during a
+    // visit. Nobody can follow it, and it would hide the change for good. The true one changes places with it in one step, and
+    // back when another device's was there after all.
     func noteNext(_ old: CloudSecret,_ next: Data) async throws -> KeyNote {
+        guard next != old.salt else { return await note(after:old) }
         let data = try CloudFile.seal(.object(["next":.data(next)]),old), name = CloudName.keyNote(old.salt)
         try await run { [self] in
             guard let folder = sight.folder() else { throw Problem(CloudWords.off) }
             let url = folder.appendingPathComponent(name), manager = FileManager.default
             if sight.copy(url) == .missing, listed.contains(name) { sight.fetch(url); return }
+            func names(itself file: URL) -> Bool { if let data = try? readLimited(file), case .json(let json) = CloudFile.open(data,key:old.key) { return json.fields?["next"]?.data == old.salt } else { return false } }
             let doubles = doubles(folder,name)
-            if !doubles.isEmpty { for double in doubles { sight.fetch(folder.appendingPathComponent(double)) }; return }
+            if !doubles.isEmpty, sight.copy(url) == .older || !names(itself:url) { for double in doubles { sight.fetch(folder.appendingPathComponent(double)) }; return }
             guard sight.writes(url) else { throw LockProblem.canceled }
             try manager.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
             let aside = try manager.url(for:.itemReplacementDirectory,in:.userDomainMask,appropriateFor:url,create:true)
@@ -704,8 +743,10 @@ final class CloudBox: CloudService, @unchecked Sendable {
             beforeNote?(url)
             #endif
             guard renamex_np(new.path,url.path,UInt32(RENAME_EXCL)) == 0 else {
-                if errno == EEXIST { return }
-                throw Problem("The note for your other devices could not be written.")
+                guard errno == EEXIST else { throw Problem("The note for your other devices could not be written.") }
+                guard sight.copy(url) != .older, names(itself:url), renamex_np(new.path,url.path,UInt32(RENAME_SWAP)) == 0 else { return }
+                if !names(itself:new) { _ = renamex_np(new.path,url.path,UInt32(RENAME_SWAP)) }
+                return
             }
         }
         return await note(after:old)
@@ -720,22 +761,29 @@ final class CloudBox: CloudService, @unchecked Sendable {
     // A Recovery Key that came after this one through iCloud Keychain, and may be taken without typing: only when the one
     // before it could be, so the faces that were trusted for that one are trusted for this one too. The last one that the notes
     // lead to, in one step. One that was replaced itself, by a key that is not here, is not taken: the person is asked.
-    func taking(after old: CloudSecret,_ next: Data) async throws -> CloudSecret? {
+    func taking(after old: CloudSecret,_ next: Data,_ earlier: [CloudSecret]) async throws -> CloudSecret? {
         try await run { [self] in
             guard let folder = sight.folder(), (try? faces.mayTake(old.password)) == true else { return nil }
-            let shared = keys.load(), past = pastNow(folder)
-            var at = next, been: Set = [old.salt], last: CloudKeys.Shared?
-            while been.insert(at).inserted, let key = shared.first(where:{ $0.salt == at }) {
-                let gone = replaced(key.salt,key.password,folder,past,key:{ try CloudFile.derive(key.password,salt:key.salt) })
-                last = gone == .no ? key : nil
-                guard gone != .no, let after = nexts[at] ?? heard[at] else { break }
-                at = after
-            }
-            guard let found = last else { return nil }
+            guard let found = last(next,after:old.salt,folder,pastNow(folder),earlier) else { return nil }
             let secret = CloudSecret(password:found.password,salt:found.salt,key:try CloudFile.derive(found.password,salt:found.salt))
             faces.typed(secret.password)
             return secret
         }
+    }
+    // The last key that the notes lead to from this one, as far as iCloud Keychain has them. nil: that one is not here.
+    // `earlier`: the keys that this device had. They open notes on the way, and none of them is the last one.
+    private func last(_ next: Data,after old: Data,_ folder: URL,_ past: Past,_ earlier: [CloudSecret]) -> CloudKeys.Shared? {
+        let shared = keys.load()
+        var at = next, been: Set = [old], last: CloudKeys.Shared?
+        while been.insert(at).inserted {
+            let key = shared.first { $0.salt == at }, had = earlier.first { $0.salt == at }
+            guard let password = had?.password ?? key?.password else { last = nil; break }
+            let gone = replaced(at,password,folder,past,key:{ try had?.key ?? CloudFile.derive(password,salt:at) })
+            last = gone == .no && had == nil ? key : nil
+            guard gone != .no, let after = nexts[at] ?? heard[at] else { break }
+            at = after
+        }
+        return last
     }
     // The Recovery Keys that came after this one, as far as the notes that this device could open say.
     private func chain(_ own: Data) -> Set<Data> {
@@ -743,12 +791,39 @@ final class CloudBox: CloudService, @unchecked Sendable {
         while let next = nexts[at] ?? heard[at], next != own, all.insert(next).inserted { at = next }
         return all
     }
-    // What a note names: whether that key is known to exist, because it locks a device file or iCloud Keychain has it, and
-    // whether a Start Over set it aside since, so that it takes the place of nothing anymore.
-    func named(_ salt: Data) async -> (exists: Bool,aside: Bool) {
+    // What the note about `old` names, a key of another device. `over`: a Start Over set it or one after it aside since, or it leads
+    // to one of `made`, the keys of this device, so that it takes the place of nothing anymore. `used`: a device file that is here has it or
+    // one after it, and no other device goes on with `own`, the key of this one. Not while the notes break off at a key whose note
+    // cannot be read: that one was changed, and nobody is asked for a key that was, or that this device can have gone past.
+    // One that turned iCloud off there does not, as its file says. A file that cannot be read counts as one that does.
+    // `others` are not such a device: this one by all its names, and those that were removed.
+    func named(_ salt: Data,after old: Data,_ own: CloudSecret,_ made: Set<Data>,_ others: Set<UUID>,_ earlier: [CloudSecret]) async -> (over: Bool,used: Bool) {
         await run { [self] in
-            guard let past = sight.folder().map(pastNow) else { return (false,false) }
-            return (past.seen.contains(salt),past.aside.contains(salt))
+            guard let folder = sight.folder() else { return (false,false) }
+            let past = pastNow(folder); _ = last(salt,after:old,folder,past,earlier)       // it reads the notes on the way
+            let followed = names(folder).contains { name in
+                guard let device = CloudName.device(in:name), !others.contains(device), self.salt(folder,name) == own.salt else { return false }
+                guard let data = try? readLimited(folder.appendingPathComponent(name)), case .json(let json) = CloudFile.open(data,key:own.key) else { return true }
+                return json.fields?["off"] != .bool(true)
+            }
+            let line = chain(salt).union([salt])
+            return (isBehind(salt,past) || !line.isDisjoint(with:made),!followed && !line.isDisjoint(with:past.tops) && !line.contains { unread($0,past) })
+        }
+    }
+    // The notes about changed keys that are here, each as it is now: the same that `past` reads, also in the folders of a Start Over.
+    func notes() async -> [String:Stamp] {
+        await run { [self] in
+            guard let folder = sight.folder() else { return [:] }
+            func inside(_ path: String) -> [String] { (try? FileManager.default.contentsOfDirectory(atPath:folder.appendingPathComponent(path).path)) ?? [] }
+            var all = listed.filter { (CloudName.inFolder($0)?.rest ?? $0).hasPrefix("Keys/") }
+            for part in ["Keys/"]+inside("").filter({ $0.hasPrefix(CloudName.asidePrefix) || $0.hasPrefix(CloudName.notBackPrefix) }).map({ $0+"/Keys/" }) {
+                for name in inside(part) { all.insert(CloudName.plain(part+name)) }
+            }
+            return all.reduce(into:[:]) { found,name in
+                let url = folder.appendingPathComponent(name), copy = sight.copy(url)
+                if copy == .missing || copy == .older { sight.fetch(url) }          // nothing else may ask for one that is named later
+                if copy != .missing { found[name] = stamp(url) }
+            }
         }
     }
 
@@ -809,7 +884,8 @@ final class CloudBox: CloudService, @unchecked Sendable {
     // The order in which they are set aside. They go back the other way around.
     private func rank(_ top: String) -> (Int,String) { (CloudName.device(in:CloudName.plain(top)) != nil ? 0 : ["History","Keys","Photos"].firstIndex(of:top).map { $0+1 } ?? 4,top) }
     // Everything or nothing: the first move that fails ends it, and what was moved goes back. The name of the folder, or nil when
-    // there was nothing to set aside.
+    // there was nothing to set aside. Except for a device file that iCloud has not brought: it goes along when the system can move
+    // it, and stays otherwise. When it comes later its key was set aside with the other files, so it has no say, see replaced.
     private func settingAside(_ folder: URL) throws -> String? {
         let manager = FileManager.default
         let tops = ((try? manager.contentsOfDirectory(atPath:folder.path)) ?? []).filter { CloudName.device(in:CloudName.plain($0)) != nil }.sorted()+["History","Keys","Photos"].filter { manager.fileExists(atPath:folder.appendingPathComponent($0).path) }
@@ -818,7 +894,10 @@ final class CloudBox: CloudService, @unchecked Sendable {
         while manager.fileExists(atPath:folder.appendingPathComponent(name).path) { name = CloudName.aside(Date())+" \(n)"; n += 1 }
         let aside = folder.appendingPathComponent(name,isDirectory:true)
         try manager.createDirectory(at:aside,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
-        do { for top in tops { try sight.move(folder.appendingPathComponent(top),aside.appendingPathComponent(top)) } } catch {
+        let away = Set(tops.filter { CloudName.device(in:CloudName.plain($0)) != nil && sight.copy(folder.appendingPathComponent($0)) == .missing })
+        do {
+            for top in tops { do { try sight.move(folder.appendingPathComponent(top),aside.appendingPathComponent(top)) } catch { if !away.contains(top) { throw error } } }
+        } catch {
             throw putBack(folder,name) ?? Problem(CloudWords.notAside) as Error
         }
         // What iCloud listed there a moment ago is in the folder now.

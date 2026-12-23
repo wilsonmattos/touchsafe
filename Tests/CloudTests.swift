@@ -20,6 +20,7 @@ final class Sky: @unchecked Sendable {
     var mute: Set<String> = []          // here, and iCloud says nothing of whether it has left, see T-484
     var moves: ((_ from: String,_ to: String) -> Bool)?         // false: this move fails, see T-653. nil: none does
     var looks: (() -> Void)?            // what happens while a device looks which account it is, see T-659
+    var reads: ((String) -> Void)?      // what happens while a device looks whether this file is here, see T-802
     init() throws { url = try scratchFolder() }
     func names() -> Set<String> { Set((try? FileManager.default.subpathsOfDirectory(atPath:url.path))?.filter { ($0.contains("-") || $0.hasPrefix("Keys/")) && !$0.hasPrefix(".") } ?? []) }
     func photos() -> Set<UUID> { Set(names().compactMap(CloudName.photo(in:))) }
@@ -33,6 +34,7 @@ final class Sky: @unchecked Sendable {
             timer.schedule(deadline:.now(),repeating:.milliseconds(5)); timer.setEventHandler { report(self.names().union(self.ghosts),self.complete); self.lock.withLock { self.reports += 1 } }; timer.resume()
             return { timer.cancel() }
         },copy:{ file in
+            self.reads?(self.name(file))
             guard FileManager.default.fileExists(atPath:file.path) else { return .missing }
             return self.lock.withLock { self.late.contains(self.name(file)) ? .missing : self.older.contains(self.name(file)) ? .older : self.quiet.contains(self.name(file)) ? .unknown : .newest }
         },
@@ -84,15 +86,17 @@ final class Faces: @unchecked Sendable {
 }
 // One device with a real vault folder
 final class Gear: @unchecked Sendable {
-    let device: DemoDevice, box: CloudBox, faces = Faces()
+    let device: DemoDevice, box: CloudBox, faces: Faces
     let service: DeviceVaultService
     let pins = DemoPinStore()               // the Access PIN, with a chip in memory
     let refuses = Switch()                  // Face ID says no to a Start Over or a change of the Recovery Key
     let questions = Questions()
     var visit: (any VaultSession)!
-    init(_ sky: Sky,_ chain: Chain = Chain(),patience: TimeInterval = 0) throws {
-        device = try DemoDevice()
-        box = CloudBox(sight:sky.sight(),keys:chain.keys,faces:faces.guarded,pace:0.01,patience:patience)
+    // `before`: the same device after a new start of the app, which remembers nothing of iCloud.
+    init(_ sky: Sky,_ chain: Chain = Chain(),patience: TimeInterval = 0,before: Gear? = nil,clock: (@Sendable () -> TimeInterval)? = nil) throws {
+        device = try before?.device ?? DemoDevice(); faces = before?.faces ?? Faces()
+        let sight = sky.sight(), guarded = faces.guarded
+        box = clock.map { CloudBox(sight:sight,keys:chain.keys,faces:guarded,clock:$0,pace:0.01,patience:patience) } ?? CloudBox(sight:sight,keys:chain.keys,faces:guarded,pace:0.01,patience:patience)
         let (device,refuses,questions) = (device,refuses,questions)
         service = DeviceVaultService(folder:device.folder,check:DeviceCheck(name:{ "Face ID" },person:{ reason in
             questions.asked.append(reason); await questions.around?()
@@ -965,7 +969,7 @@ enum CloudTests { @MainActor static func run() async {
             for gear in all {
                 let (password,titles,status) = (await gear.visit.backupPassword(),await gear.visit.items().map(\.title).sorted(),await gear.visit.cloud())
                 try expect(password == made[0].password && titles == ["Alder","Birch"] && gear.ids.count == 2,"\(what): \(titles), \(gear.ids.count) pictures"); try expect(status.older == nil && status.problem == nil,"\(what): \(status)")
-                try expect(try gear.device.saved().own.earlierSecrets.isEmpty,"\(what): it keeps a password that nothing needs")
+                try expect(try gear.device.saved().own.counting.isEmpty,"\(what): it keeps a password that nothing needs")
             }
             for name in sky.names() where CloudName.photo(in:name) == nil { let data = try Data(contentsOf:sky.url.appendingPathComponent(name)); try expect(CloudFile.salt(of:data) == made[0].salt,"\(what): \(name) still has the newer password") }
             lists = (await old.visit.copies().count,await new.visit.copies().count); try expect(lists == (1,1),"\(what): daily copies \(lists)")
@@ -1396,7 +1400,7 @@ enum CloudTests { @MainActor static func run() async {
         try expect(try t.pictures == pictures,"a picture was written again or moved")
         for each in all {
             let (password,own,titles) = (await each.visit.backupPassword(),try each.device.saved().own,await each.visit.items().map(\.title).sorted())
-            try expect(password == made.password && own.earlierSecrets.isEmpty && own.changedFrom.isEmpty && titles == ["Alder","Birch","Cedar","Dogwood"],"\(titles), \(own.earlierSecrets.count) old keys kept")
+            try expect(password == made.password && own.counting.isEmpty && own.changedFrom.isEmpty && titles == ["Alder","Birch","Cedar","Dogwood"],"\(titles), \(own.counting.count) old keys kept")
         }
         let status = await one.visit.cloud(); try expect(!status.passwordSaved && status.problem == nil && !status.keyChanged,"\(status)")
         // An export keeps its own File Password, and the Access PIN opens as before.
@@ -1429,7 +1433,7 @@ enum CloudTests { @MainActor static func run() async {
             for other in all.dropFirst() { let count = await other.sync().count; try expect(count == 4,"after \(writes) writes: another device lost something") }
             await settle(all,4)
             let locked = try t.locked(); try expect(locked.values.allSatisfy { $0 == made.salt },"after \(writes) writes: not finished: \(locked.filter { $0.value != made.salt }.keys.sorted())")
-            for each in all { let (titles,own) = (await each.visit.items().count,try each.device.saved().own); try expect(titles == 4 && own.earlierSecrets.isEmpty && each.ids.count == 3,"after \(writes) writes: \(titles) items") }
+            for each in all { let (titles,own) = (await each.visit.items().count,try each.device.saved().own); try expect(titles == 4 && own.counting.isEmpty && each.ids.count == 3,"after \(writes) writes: \(titles) items") }
         }
     }
     await test("T-423 another device takes the new key from iCloud Keychain and seals its own files again, and the device that changed it keeps the old one until then") {
@@ -1441,9 +1445,9 @@ enum CloudTests { @MainActor static func run() async {
         let id = try all[1].device.saved().device, theirs = try t.locked().filter { $0.key.contains(id.uuidString) }
         let password = await all[1].visit.backupPassword()
         try expect(password == made.password && theirs.count >= 2 && theirs.values.allSatisfy { $0 == made.salt },"it did not take the new key by itself")
-        await one.sync(); try expect(!(try one.device.saved().own.earlierSecrets.isEmpty),"the old key was forgotten while a third device still uses it")
+        await one.sync(); try expect(!(try one.device.saved().own.counting.isEmpty),"the old key was forgotten while a third device still uses it")
         await all[2].sync(); await one.sync(); await one.sync()
-        try expect(try one.device.saved().own.earlierSecrets.isEmpty,"the old key is kept for good")
+        try expect(try one.device.saved().own.counting.isEmpty,"the old key is kept for good")
         try expect(await all[2].visit.cloud().problem == nil && sky.photos().count == 3,"something is wrong afterward")
     }
     await test("T-424 a device without the new key is asked for it, erases and mixes nothing, refuses the old one and takes the typed new one") {
@@ -1461,7 +1465,7 @@ enum CloudTests { @MainActor static func run() async {
         try await refuses("the old key, typed") { _ = try await away.box.join(password:secret.password,secret.salt) }
         _ = try await away.visit.connect(try await away.box.join(password:made.password,secret.salt)); await settle(all,4)
         try expect(try t.locked().values.allSatisfy { $0 == made.salt },"not all sealed again")
-        for each in all { let (count,own,status) = (await each.visit.items().count,try each.device.saved().own,await each.visit.cloud()); try expect(count == 4 && own.earlierSecrets.isEmpty && status.problem == nil && !status.keyChanged,"\(status)") }
+        for each in all { let (count,own,status) = (await each.visit.items().count,try each.device.saved().own,await each.visit.cloud()); try expect(count == 4 && own.counting.isEmpty && status.problem == nil && !status.keyChanged,"\(status)") }
     }
     await test("T-478 a key note is never replaced: the note that another device put in iCloud first stays, also when it lands between the look and the write") {
         // Another device changed the same key and its note is there first.
@@ -1495,7 +1499,7 @@ enum CloudTests { @MainActor static func run() async {
         try expect(said == .object(["next":.data(ka.salt)]),"the first note was replaced")
         for each in all {
             let (password,own,titles,status) = (await each.visit.backupPassword(),try each.device.saved().own,await each.visit.items().map(\.title).sorted(),await each.visit.cloud())
-            try expect(password == ka.password && own.earlierSecrets.isEmpty && own.changedFrom.isEmpty && titles == ["Alder","Birch"] && status.problem == nil,"\(titles), \(own.earlierSecrets.count) old keys, \(status)")
+            try expect(password == ka.password && own.counting.isEmpty && own.changedFrom.isEmpty && titles == ["Alder","Birch"] && status.problem == nil,"\(titles), \(own.counting.count) old keys, \(status)")
         }
         let locked = try files(sky).filter { CloudName.device(in:$0.key) != nil || CloudName.copy(in:$0.key) != nil }.compactMapValues(CloudFile.salt)
         try expect(!locked.isEmpty && locked.values.allSatisfy { $0 == ka.salt },"not all sealed with the key that won: \(locked.filter { $0.value != ka.salt }.keys.sorted())")
@@ -1513,7 +1517,7 @@ enum CloudTests { @MainActor static func run() async {
         _ = try await d.visit.connect(try await d.box.join(password:kc.password,waiting.older?.own)); await settle([c,d],4)
         for each in [c,d] {
             let (password,own,status) = (await each.visit.backupPassword(),try each.device.saved().own,await each.visit.cloud())
-            try expect(password == kc.password && own.earlierSecrets.isEmpty && status.problem == nil && !status.keyChanged,"\(status)")
+            try expect(password == kc.password && own.counting.isEmpty && status.problem == nil && !status.keyChanged,"\(status)")
         }
     }
     await test("T-482 two devices that each wrote a key note before iCloud had either one: none forgets the old key while the note it reads is not iCloud's newest, has not left the device or has a double; the one in its place wins, and both end on it") {
@@ -1521,7 +1525,7 @@ enum CloudTests { @MainActor static func run() async {
         let (skyA,skyB,chain) = (try Sky(),try Sky(),Chain()), (a,b) = (try Gear(skyA,chain),try Gear(skyB,chain))
         func carried() throws { try carry(skyA,skyB); try carry(skyB,skyA) }
         func rounds(_ count: Int) async throws { for _ in 0..<count { await a.sync(); try carried(); await b.sync(); try carried() } }
-        func keepsOld(_ gear: Gear) throws -> Bool { let own = try gear.device.saved().own; return own.secret?.salt == secret.salt || own.earlierSecrets.contains { $0.salt == secret.salt } }
+        func keepsOld(_ gear: Gear) throws -> Bool { let own = try gear.device.saved().own; return own.secret?.salt == secret.salt || own.counting.contains { $0.salt == secret.salt } }
         func named(_ sky: Sky,_ name: String) -> Data? {
             guard let data = try? Data(contentsOf:sky.url.appendingPathComponent(name)), case .json(let json) = CloudFile.open(data,key:secret.key) else { return nil }
             return json.fields?["next"]?.data
@@ -1549,7 +1553,8 @@ enum CloudTests { @MainActor static func run() async {
         try await rounds(3)
         let followed = await a.visit.backupPassword()
         try expect(followed == kb.password && named(skyA,note) == kb.salt,"the device whose note became the double did not follow the one in its place")
-        try expect(try keepsOld(a) && keepsOld(b),"a device forgot the old key while its note had a double")
+        // a took the other key, so nothing it changed can be lost anymore. The old one only reads there. b still has its own change.
+        try expect(try a.device.saved().own.earlierSecrets.contains(secret) && keepsOld(b),"a device forgot the old key while its note had a double")
         try expect(!FileManager.default.fileExists(atPath:skyA.url.appendingPathComponent(double).path) && FileManager.default.fileExists(atPath:skyB.url.appendingPathComponent(double).path),
                    "a double was kept where its note is iCloud's newest, or removed where the note in its place had not left the device")
         // iCloud is done: one note on both sides, naming b's key.
@@ -1562,14 +1567,14 @@ enum CloudTests { @MainActor static func run() async {
         }
         for each in [a,b] {
             let (password,own,titles,status) = (await each.visit.backupPassword(),try each.device.saved().own,await each.visit.items().map(\.title).sorted(),await each.visit.cloud())
-            try expect(password == kb.password && own.earlierSecrets.isEmpty && own.changedFrom.isEmpty && titles == ["Alder","Birch"] && status.problem == nil,"\(titles), \(own.earlierSecrets.count) old keys, \(status)")
+            try expect(password == kb.password && own.counting.isEmpty && own.changedFrom.isEmpty && titles == ["Alder","Birch"] && status.problem == nil,"\(titles), \(own.counting.count) old keys, \(status)")
         }
     }
     await test("T-483 a device whose own key note says it has left and has no double, before iCloud's rename reaches it, keeps the old key while another device's file is sealed with a key not its own, and ends on the key that won") {
         let (skyA,skyB,chain) = (try Sky(),try Sky(),Chain()), (a,b) = (try Gear(skyA,chain),try Gear(skyB,chain))
         func carried() throws { try carry(skyA,skyB); try carry(skyB,skyA) }
         func rounds(_ count: Int) async throws { for _ in 0..<count { await a.sync(); try carried(); await b.sync(); try carried() } }
-        func keepsOld(_ gear: Gear) throws -> Bool { let own = try gear.device.saved().own; return own.secret?.salt == secret.salt || own.earlierSecrets.contains { $0.salt == secret.salt } }
+        func keepsOld(_ gear: Gear) throws -> Bool { let own = try gear.device.saved().own; return own.secret?.salt == secret.salt || own.counting.contains { $0.salt == secret.salt } }
         try await a.open(); _ = try await a.visit.connect(secret); _ = try await a.visit.save(demoCard("Alder"),adding:[demoPhoto("alder")]); await a.sync(); try carried()
         try await b.open(); _ = try await b.visit.connect(secret); _ = try await b.visit.save(demoCard("Birch"),adding:[]); try await rounds(3)
         let (countA,countB) = (await a.visit.items().count,await b.visit.items().count); try expect(countA == 2 && countB == 2,"the two devices did not come together: \(countA), \(countB)")
@@ -1592,12 +1597,12 @@ enum CloudTests { @MainActor static func run() async {
         }
         for each in [a,b] {
             let (password,own,titles,status) = (await each.visit.backupPassword(),try each.device.saved().own,await each.visit.items().map(\.title).sorted(),await each.visit.cloud())
-            try expect(password == kb.password && own.earlierSecrets.isEmpty && own.changedFrom.isEmpty && titles == ["Alder","Birch"] && status.problem == nil,"\(titles), \(own.earlierSecrets.count) old keys, \(status)")
+            try expect(password == kb.password && own.counting.isEmpty && own.changedFrom.isEmpty && titles == ["Alder","Birch"] && status.problem == nil,"\(titles), \(own.counting.count) old keys, \(status)")
         }
     }
     await test("T-484 a key note of which iCloud does not say whether it is the newest, or whether it has left, is never sure: the old key stays until iCloud says both") {
         let (sky,all) = try await pair(), (a,b) = (all[0],all[1]), note = CloudName.keyNote(secret.salt), made = try await a.box.newKey()
-        func keepsOld() throws -> Bool { try a.device.saved().own.earlierSecrets.contains { $0.salt == secret.salt } }
+        func keepsOld() throws -> Bool { try a.device.saved().own.counting.contains { $0.salt == secret.salt } }
         func sealed() throws -> Bool {
             let locked = try files(sky).filter { CloudName.device(in:$0.key) != nil || CloudName.copy(in:$0.key) != nil }.compactMapValues(CloudFile.salt)
             return !locked.isEmpty && locked.values.allSatisfy { $0 == made.salt }

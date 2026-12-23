@@ -134,8 +134,15 @@ struct KnownDevice: Identifiable, Equatable, Sendable {
 struct DailyCopy: Identifiable, Equatable, Sendable {
     let id: String, day: Date
 }
-// What came back from a copy, and the pictures that could not.
-struct Brought: Equatable, Sendable { var items: [Item], missing: [PhotoInfo] = [] }
+// What came back from a copy, the pictures that were deleted for good, and how many the person went on without.
+struct Brought: Equatable, Sendable {
+    var items: [Item], missing: [PhotoInfo] = [], without = 0
+    func words(_ title: String) -> String {
+        func some(_ n: Int,_ one: String,_ more: String) -> String? { n == 0 ? nil : n == 1 ? "1 picture or file that \(one)" : "\(n) pictures or files that \(more)" }
+        let parts = [some(missing.count,"was deleted for good","were deleted for good"),some(without,"did not come","did not come")].compactMap { $0 }
+        return "\(title) is back"+(parts.isEmpty ? "" : " without "+parts.joined(separator:" and "))
+    }
+}
 
 // All of this works on an open vault. The defaults are a vault without iCloud, for demos and tests.
 extension VaultSession {
@@ -163,7 +170,8 @@ extension VaultSession {
     func remove(device: UUID) async throws {}
     func copies() async -> [DailyCopy] { [] }
     func items(in copy: DailyCopy) async throws -> [Item] { [] }
-    func bring(_ item: UUID,from copy: DailyCopy) async throws -> Brought { throw Problem("This backup cannot be opened.") }
+    func bring(_ item: UUID,from copy: DailyCopy,without: Set<UUID>) async throws -> Brought { throw Problem("This backup cannot be opened.") }
+    func bring(_ item: UUID,from copy: DailyCopy) async throws -> Brought { try await bring(item,from:copy,without:[]) }
     // Delete the iCloud Copy, see "Deleting the iCloud copy" in Design/PHOTOS.md. The check looks at iCloud once more first.
     func eraseCheck() async -> EraseCheck { EraseCheck(problem:"iCloud is not available here.") }
     // Checks again, turns iCloud off here as Turn Off does, then erases everything in iCloud and, once nothing is left there, the

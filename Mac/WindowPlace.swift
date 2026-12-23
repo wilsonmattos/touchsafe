@@ -32,8 +32,12 @@ import AppKit
         }
         put(window,Placement.frame(size,in:area.visible),least)
     }
-    // The displays changed while the window is open.
-    static func keep(_ window: NSWindow,_ size: NSSize,least: NSSize? = nil) { put(window,Placement.kept(window.frame,full:size,in:screens()),least) }
+    // The displays changed while the window is open. `home` is where it was before one of them made it smaller: it goes back there
+    // as soon as there is room.
+    static func keep(_ window: NSWindow,_ size: NSSize,home: NSRect? = nil,least: NSSize? = nil) {
+        let small = window.frame.width < size.width || window.frame.height < size.height
+        if small, let home, Placement.covers(screens(),home) { put(window,home,least) } else { put(window,Placement.kept(window.frame,full:size,in:screens()),least) }
+    }
     private static func put(_ window: NSWindow,_ frame: NSRect,_ least: NSSize?) {
         // Smaller than its least size only on a screen that is too small for it.
         if let least { window.contentMinSize = NSSize(width:min(least.width,frame.width),height:min(least.height,frame.height)) }

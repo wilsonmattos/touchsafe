@@ -22,7 +22,8 @@ import SwiftUI
 }
 
 extension View {
-    // Once, as soon as the vault is in view: under the cover no menu opens.
+    // Once, as soon as the vault is in view: under the cover no menu opens. Once for this view, so every request needs a view of
+    // its own, with an id that no other request has: its number, or the file made for it.
     func opensMenu(_ open: @escaping @MainActor () -> Void) -> some View { modifier(OpensMenu(open:open)) }
 }
 private struct OpensMenu: ViewModifier {

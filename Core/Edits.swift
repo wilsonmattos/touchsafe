@@ -7,19 +7,28 @@ import Foundation
 // All that one save changes gets the same new mark. What did not change keeps its own.
 struct Pen {
     let mark: Mark, seen: Seen
-    init(_ body: VaultBody) {
-        mark = Mark(count:(body.seen.values.max() ?? 0)+1,device:body.device)
+    // `after`: a count that this mark has to be higher than, beside those that the vault knows
+    init(_ body: VaultBody,after: Int = 0) {
+        mark = Mark(count:max(body.seen.values.max() ?? 0,after)+1,device:body.device)
         seen = body.seen.merging([body.device:mark.count]) { $1 }
     }
-    func change(_ value: [String:JSON],leaving left: some Sequence<Mark> = []) -> Change { Change(mark:mark,seen:seen,left:Set(left),value:value) }
-    func added(_ order: Int = 0) -> Added { Added(mark:mark,seen:seen,order:order) }
+    // `over`: the versions that this one takes the place of. It knows all that those knew. The vault knows that already, except
+    // of an item that came with Get My Items, of which only the item itself says it.
+    func change(_ value: [String:JSON],over old: [Change] = [],leaving left: some Sequence<Mark> = []) -> Change {
+        Change(mark:mark,seen:old.reduce(seen) { $0.merging($1.seen,uniquingKeysWith:max) },left:Set(left),value:value)
+    }
+    // `beside`: the photos that are in the item already
+    func added(_ order: Int = 0,beside photos: [PhotoEntry] = []) -> Added {
+        Added(mark:mark,seen:photos.reduce(seen) { $0.merging($1.added.known,uniquingKeysWith:max) },order:order)
+    }
 }
+extension Added { var known: Seen { seen.merging([mark.device:mark.count],uniquingKeysWith:max) } }
 
 private extension [Change] {
     // The versions that were decided about go. The others stay, and so does the question.
     mutating func replace(_ value: [String:JSON],with pen: Pen,where decided: (Change) -> Bool) {
         let others = filter { !decided($0) }
-        self = (others+[pen.change(value,leaving:others.map(\.mark))]).ordered
+        self = (others+[pen.change(value,over:filter(decided),leaving:others.map(\.mark))]).ordered
     }
 }
 private extension [String:JSON] {
@@ -41,7 +50,8 @@ extension VaultBody {
     func saving(_ item: Item,adding photos: [Adding],holding: [UUID:PhotoFile.Holds] = [:],now: Int) throws -> VaultBody {
         var next = self
         let pen = Pen(self)
-        let added = photos.enumerated().map { order,new in Self.entry(new.photo,new.picture.width,new.picture.height,new.side,holding[new.photo.id] ?? .picture,pen,order) }
+        let there = record(item.id)?.photos ?? []
+        let added = photos.enumerated().map { order,new in Self.entry(new.photo,new.picture.width,new.picture.height,new.side,holding[new.photo.id] ?? .picture,pen,order,beside:there) }
         let gone = Problem("A photo of this item is not in the vault. Nothing was saved. Open the item again.")
         guard let i = items.firstIndex(where:{ $0.id == item.id }) else {
             guard item.photos.isEmpty else { throw gone }
@@ -96,22 +106,23 @@ extension VaultBody {
     func puttingBack(_ item: UUID,now: Int) throws -> VaultBody {
         try changing(item,now:now) { record,pen in
             guard record.standing == .trash, !record.words.isEmpty else { throw Problem("This item is not in the Trash anymore.") }
-            record.place = [pen.change(.list)]
+            record.place = [pen.change(.list,over:record.place)]
             record.want(pen)
         }
     }
     func puttingBack(photo: UUID,now: Int) throws -> VaultBody {
-        try changing(items.first { $0.photos.contains { $0.id == photo } }?.id,now:now) { record,pen in
+        try changing(holder(photo)?.id,now:now) { record,pen in
             guard let p = record.photos.firstIndex(where:{ $0.id == photo }), record.photos[p].standing == .trash, record.photos[p].file != nil else {
                 throw Problem("This photo is not in the Trash anymore.")
             }
             guard record.standing == .list else { throw Problem("Put the item back first.") }
-            record.photos[p].state = [pen.change(record.photos[p].shown.value.at(.wanted(pen.mark)))]
+            record.photos[p].state = [pen.change(record.photos[p].shown.value.at(.wanted(pen.mark)),over:record.photos[p].state)]
         }
     }
 
     // The first step of Delete for Good. The copies, the file in iCloud and the photo files follow,
-    // see Duties.swift. The item and the keys of its photos are not in the result anymore.
+    // see Duties.swift. The item and the keys of its photos are not in the result anymore. A photo that another item still has,
+    // see VaultBody.apart, ends in this one only.
     func deletingForGood(_ item: Item,now: Int) throws -> VaultBody {
         var ended: Set<UUID> = []
         var next = try changing(item.id,now:now) { record,pen in
@@ -120,19 +131,19 @@ extension VaultBody {
             let known = item.shown?.marks ?? record.marks
             record.place = Self.removal(.good,of:record,item.shown,pen)
             for p in record.photos.indices where record.photos[p].state.allSatisfy({ known.contains($0.mark) }) {
-                record.photos[p].state = [pen.change(.good)]
+                record.photos[p].state = [pen.change(.good,over:record.photos[p].state)]
                 ended.insert(record.photos[p].id)
             }
             ended.formUnion(record.strange.compactMap { $0.fields?["id"]?.uuid })
         }
-        next.good.formUnion(ended)
+        next.good.formUnion(ended.subtracting(items.filter { $0.id != item.id }.flatMap(\.photos).filter { $0.file != nil }.map(\.id)))
         return next.settled(now:now,before:self)
     }
     func deletingForGood(photo: UUID,now: Int) throws -> VaultBody {
-        var next = try changing(items.first { $0.photos.contains { $0.id == photo } }?.id,now:now) { record,pen in
+        var next = try changing(holder(photo)?.id,now:now) { record,pen in
             guard let p = record.photos.firstIndex(where:{ $0.id == photo }), record.photos[p].file != nil else { throw Problem("This photo is not in the vault anymore.") }
             guard !record.isNewer else { throw Problem.newer }
-            record.photos[p].state = [pen.change(.good)]
+            record.photos[p].state = [pen.change(.good,over:record.photos[p].state)]
         }
         next.good.insert(photo)
         return next.settled(now:now,before:self)
@@ -144,25 +155,28 @@ extension VaultBody {
     func bringing(_ old: Record,renewed: [UUID:SealedPhoto],now: Int) -> (body: VaultBody,missing: [PhotoInfo]) {
         bringing(old,renewed:renewed.mapValues { Renewed(id:$0.id,key:$0.key,size:$0.file.count) },now:now)
     }
-    func bringing(_ old: Record,renewed: [UUID:Renewed] = [:],now: Int) -> (body: VaultBody,missing: [PhotoInfo]) {
+    // `away`: photos of which only damaged pictures are there. Nothing is said about them: what this vault or another device
+    // knows of one stays as it is, so it is deleted nowhere by this.
+    func bringing(_ old: Record,renewed: [UUID:Renewed] = [:],without away: Set<UUID> = [],now: Int) -> (body: VaultBody,missing: [PhotoInfo]) {
         if let here = record(old.id), here.standing == .list { return (self,[]) }
         guard let words = old.words.newest else { return (self,[]) }
         var next = self, missing: [PhotoInfo] = [], new: [PhotoEntry] = []
         let pen = Pen(self)
         var record = self.record(old.id) ?? Record(id:old.id,text:[],place:[],rest:old.rest)
-        record.text = [pen.change(words.value)]
-        record.place = [pen.change(.list)]
-        for (order,photo) in old.photos.filter({ $0.standing == .list }).enumerated() {
+        let there = record.photos
+        record.text = [pen.change(words.value,over:record.text)]
+        record.place = [pen.change(.list,over:record.place)]
+        for (order,photo) in old.photos.filter({ $0.standing == .list }).enumerated() where !away.contains(photo.id) {
             guard let file = photo.file else { missing.append(photo.info); continue }
-            let state = [pen.change(photo.shown.value.at(.wanted(pen.mark)))]
+            let state = [pen.change(photo.shown.value.at(.wanted(pen.mark)),over:there.first { $0.id == photo.id }?.state ?? [])]
             if good.contains(photo.id) || renewed[photo.id] != nil {
                 guard let sealed = renewed[photo.id] else { missing.append(photo.info); continue }
-                new.append(PhotoEntry(id:sealed.id,file:file.resealed(key:sealed.key,size:sealed.size),added:pen.added(order),state:state))
+                new.append(PhotoEntry(id:sealed.id,file:file.resealed(key:sealed.key,size:sealed.size),added:pen.added(order,beside:there),state:state))
             } else if let p = record.photos.firstIndex(where:{ $0.id == photo.id }) {
                 record.photos[p].file = file
                 record.photos[p].state = state
             } else {
-                record.photos.append(PhotoEntry(id:photo.id,file:file,added:pen.added(order),was:photo.was,state:state,rest:photo.rest))
+                record.photos.append(PhotoEntry(id:photo.id,file:file,added:pen.added(order,beside:there),was:photo.was,state:state,rest:photo.rest))
             }
         }
         record.photos = (record.photos+new).sorted(by:PhotoEntry.earlier)
@@ -183,13 +197,13 @@ extension VaultBody {
     }
     func sealedAgain(_ old: UUID,as new: SealedPhoto,now: Int) throws -> VaultBody {
         var made: [PhotoEntry] = []
-        let next = try changing(items.first { $0.photos.contains { $0.id == old } }?.id,now:now) { record,pen in
+        let next = try changing(holder(old)?.id,now:now) { record,pen in
             guard let p = record.photos.firstIndex(where:{ $0.id == old }), let file = record.photos[p].file else { throw Problem("This photo is not in the vault anymore.") }
             let photo = record.photos[p]
             // It came in when the old one did. Nobody has to choose again because of this.
             made = [PhotoEntry(id:new.id,file:file.resealed(key:new.key,size:new.file.count),added:photo.added,
                                was:photo.was.union([old]),state:[pen.change(photo.shown.value.at(.list))],rest:photo.rest)]
-            record.photos[p].state = [pen.change(.good)]
+            record.photos[p].state = [pen.change(.good,over:photo.state)]
             record.photos = (record.photos+made).sorted(by:PhotoEntry.earlier)
         }
         return next.noting { $0.unsent.insert(new.id); $0.unclean = true }.settled(now:now,before:self)
@@ -197,7 +211,7 @@ extension VaultBody {
     // The same without a picture: it never came to this device, and iCloud does not have it anymore. This
     // decides about nothing that anybody did with the photo, so another device that kept it can still seal it.
     func givingUp(_ old: UUID,now: Int) throws -> VaultBody {
-        try changing(items.first { $0.photos.contains { $0.id == old } }?.id,now:now) { record,pen in
+        try changing(holder(old)?.id,now:now) { record,pen in
             for p in record.photos.indices where record.photos[p].id == old {
                 let state = record.photos[p].state
                 record.photos[p].state = (state+[pen.change(.good,leaving:state.map(\.mark))]).ordered
@@ -249,10 +263,10 @@ extension VaultBody {
 
     private static func removal(_ value: [String:JSON],of record: Record,_ shown: Shown?,_ pen: Pen) -> [Change] {
         let late = shown.map { record.marks.subtracting($0.marks) } ?? []
-        return (record.place.filter { late.contains($0.mark) }+[pen.change(value,leaving:late)]).ordered
+        return (record.place.filter { late.contains($0.mark) }+[pen.change(value,over:record.place.filter { !late.contains($0.mark) },leaving:late)]).ordered
     }
-    private static func entry(_ photo: SealedPhoto,_ width: Int,_ height: Int,_ side: Side,_ holds: PhotoFile.Holds,_ pen: Pen,_ order: Int) -> PhotoEntry {
-        PhotoEntry(id:photo.id,file:PhotoFile(key:photo.key,size:photo.file.count,width:width,height:height,holds:holds),added:pen.added(order),
+    private static func entry(_ photo: SealedPhoto,_ width: Int,_ height: Int,_ side: Side,_ holds: PhotoFile.Holds,_ pen: Pen,_ order: Int,beside there: [PhotoEntry]) -> PhotoEntry {
+        PhotoEntry(id:photo.id,file:PhotoFile(key:photo.key,size:photo.file.count,width:width,height:height,holds:holds),added:pen.added(order,beside:there),
                    state:[pen.change(["side":.text(side.rawValue),"place":.text("list")])])
     }
     private func changing(_ id: UUID?,now: Int,_ work: (inout Record,Pen) throws -> Void) throws -> VaultBody {

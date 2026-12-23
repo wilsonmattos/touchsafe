@@ -152,7 +152,8 @@ struct RootView: View {
         case .pictures: model.openChoice(Demo.full[3].id)
         case .dropped: model.openChoice(Demo.mixed[4].id)
         case .kept: model.openChoice(first.id); model.choice.picks.text = model.item(first.id)?.question?.texts[1].mark; model.toggleCover(AppModel.choosePage)
-        case .cloud: model.desk.page = .connect
+        // -oldKey YES: with -icloud ready or typed, a key that was replaced is typed, and its question is open.
+        case .cloud: model.desk.page = .connect; if UserDefaults.standard.bool(forKey:"oldKey") { await model.connect(password:Demo.oldPassword) }
         case .password: model.desk.page = .password
         case .devices: model.openDevices()
         case .copies: model.openCopies()

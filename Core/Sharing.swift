@@ -77,18 +77,37 @@ enum Remembered {
     // Its name, which is never given twice: only a folder that the app made itself is ever erased, whatever the settings say.
     private static let copyPrefix = "TouchSafe-copy-"
     static func newCopyName() -> String { copyPrefix+UUID().uuidString }
+    // At the start, away from the main thread: the drive can be a server that hangs, and the start waits for none. Which ones is
+    // settled before this returns, so a copy that begins after it is never among them. Each drive by itself: one that hangs
+    // holds up no other.
     static func eraseCopyFolders() {
-        for path in folderLock.withLock({ UserDefaults.standard.stringArray(forKey:folders) ?? [] }) { eraseCopyFolder(URL(fileURLWithPath:path,isDirectory:true)) }
+        let paths = folderLock.withLock { UserDefaults.standard.stringArray(forKey:folders) ?? [] }
+        for (drive,paths) in Dictionary(grouping:paths,by:drive) {
+            let done = folderLock.withLock { () -> DispatchGroup in let done = erasing[drive] ?? DispatchGroup(); erasing[drive] = done; return done }
+            DispatchQueue.global(qos:.userInitiated).async(group:done) { for path in paths { eraseCopyFolder(URL(fileURLWithPath:path,isDirectory:true)) } }
+        }
     }
+    // Before something is written in a place, on the thread that writes it: until what an earlier start left on its drive is gone.
+    static func waitForErased(beside place: URL) { folderLock.withLock { erasing[drive(place.path)] }?.wait() }
+    nonisolated(unsafe) private static var erasing: [String:DispatchGroup] = [:]        // under folderLock
+    private static func drive(_ path: String) -> String {
+        let parts = path.split(separator:"/")
+        return parts.first == "Volumes" && parts.count > 1 ? "/Volumes/"+parts[1] : "/"
+    }
+    #if TESTING
+    nonisolated(unsafe) static var eraseHangs: (@Sendable (URL) -> Void)?      // a drive that takes its time, see T-767
+    #endif
     // Forgotten only once it is gone. When it cannot be erased, or its drive is not there now, the next start tries again.
     static func eraseCopyFolder(_ folder: URL) {
+        #if TESTING
+        eraseHangs?(folder)
+        #endif
         let name = folder.lastPathComponent
         guard name.hasPrefix(copyPrefix), UUID(uuidString:String(name.dropFirst(copyPrefix.count))) != nil else { copyFolder(folder,isThere:false); return }
         try? FileManager.default.removeItem(at:folder)
         var facts = stat()
         guard lstat(folder.path,&facts) != 0, errno == ENOENT else { return }
-        let parts = folder.path.split(separator:"/")
-        if parts.first == "Volumes", parts.count > 1, lstat("/Volumes/"+parts[1],&facts) != 0 { return }
+        if lstat(drive(folder.path),&facts) != 0 { return }
         rmdir(folder.deletingLastPathComponent().path)           // that of macOS around it, which goes only when it is empty
         copyFolder(folder,isThere:false)
     }

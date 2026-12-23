@@ -28,8 +28,8 @@ private final class Drag: NSObject, NSDraggingInfo {
 private final class QuietWindow: SafeWindow {
     private var at: NSRect?
     override var frame: NSRect { at ?? super.frame }
-    override func setFrame(_ new: NSRect,display: Bool) { at = new }
-    override func setFrameOrigin(_ point: NSPoint) { at = NSRect(origin:point,size:frame.size) }
+    override func setFrame(_ new: NSRect,display: Bool) { at = new; framed() }
+    override func setFrameOrigin(_ point: NSPoint) { at = NSRect(origin:point,size:frame.size); framed() }
     var up = false, inDock = false, full = false, fronts = 0, fromDock = 0
     override var isVisible: Bool { up }
     override var isMiniaturized: Bool { inDock }
@@ -41,6 +41,45 @@ private final class QuietPanel: NSPanel {
     private var at: NSRect?
     override var frame: NSRect { at ?? super.frame }
     override func setFrame(_ new: NSRect,display: Bool) { at = new }
+}
+// macOS's side of Import from iPhone, as it is in SidecarUI of macOS 27.3: a submenu in place of the app's item, and the command
+// that is chosen there runs until the iPhone answers. Whoever has the keys then is asked for a taker once the picture is here.
+@MainActor private final class NearbyPhone: NSObject {
+    let window: NSWindow, board = NSPasteboard.withUniqueName(), menu = NSMenu(title:"iPhone")
+    private(set) var waiting = 0, alerts = 0
+    private var came: [Int:Bool] = [:]
+    init(_ window: NSWindow,_ file: NSMenu?,_ picture: Data) {
+        self.window = window
+        super.init()
+        board.clearContents(); board.setData(picture,forType:.init(UTType.jpeg.identifier))
+        let take = NSMenuItem(title:"Take Photo",action:#selector(importFromDevice(_:)),keyEquivalent:""); take.target = self
+        menu.addItem(take)
+        if let place = file?.items.first(where:{ $0.identifier == NSMenuItem.importFromDeviceIdentifier }) { place.submenu = menu; place.isEnabled = true }
+    }
+    // Chosen in the menu, from an event as in the app, so that everything else goes on while it waits.
+    func choose() async throws {
+        let before = waiting
+        RunLoop.main.perform { [self] in MainActor.assumeIsolated { menu.performActionForItem(at:0) } }
+        for _ in 0..<500 where waiting == before { try await Task.sleep(for:.milliseconds(10)) }
+        try expect(waiting == before+1,"Take Photo did not begin")
+    }
+    // The newest one that waits is answered: with its picture, or canceled.
+    func answers(_ picture: Bool = true) async throws {
+        let before = waiting
+        came[before] = picture
+        for _ in 0..<500 where waiting == before { try await Task.sleep(for:.milliseconds(10)) }
+        try expect(waiting == before-1,"Take Photo did not end")
+    }
+    @objc private func importFromDevice(_ sender: Any?) {
+        waiting += 1
+        let mine = waiting, asker = window.firstResponder ?? window
+        while came[mine] == nil { RunLoop.current.run(mode:.default,before:Date(timeIntervalSinceNow:0.01)) }
+        defer { waiting -= 1 }
+        guard came.removeValue(forKey:mine) == true else { return }
+        let taker = asker.validRequestor(forSendType:nil,returnType:.init(UTType.jpeg.identifier)) as? any NSServicesMenuRequestor
+        if taker?.readSelection?(from:board) != true { alerts += 1 }        // macOS shows an alert with an error of its own
+    }
+    deinit { MainActor.assumeIsolated { board.releaseGlobally() } }
 }
 // A display, and what a menu bar on top and a Dock on one side leave of it.
 private func display(_ x: CGFloat,_ y: CGFloat,_ w: CGFloat,_ h: CGFloat,bar: CGFloat = 25,left: CGFloat = 0,right: CGFloat = 0,dock: CGFloat = 0) -> ScreenArea {
@@ -301,11 +340,9 @@ enum MacTests { @MainActor static func run() async {
         o.model.lock()
         try expect(copies().isEmpty,"the copy stays after a lock: \(copies())")
     }
-    await test("T-662 on the Mac an answer that comes after a lock, or in the next opening, reads and writes nothing: Choose a File, Save as a File for a picture and for a file, a nearby iPhone, and the end of AirDrop; in its own opening each works") {
-        let place = try scratchFolder(), given = place.appendingPathComponent("Given.pdf"), board = NSPasteboard.withUniqueName()
-        defer { board.releaseGlobally() }
+    await test("T-662 on the Mac an answer that comes after a lock, or in the next opening, reads and writes nothing: Choose a File, Save as a File for a picture and for a file, and the end of AirDrop; in its own opening each works") {
+        let place = try scratchFolder(), given = place.appendingPathComponent("Given.pdf")
         try DemoFiles.pdf.write(to:given)
-        board.clearContents(); board.writeObjects([given as NSURL])
         func there(_ file: URL) -> Bool { FileManager.default.fileExists(atPath:file.path) }
         enum How: CaseIterable { case own, locked, again }
         for how in How.allCases {
@@ -364,25 +401,93 @@ enum MacTests { @MainActor static func run() async {
             if let next { m.sharing = .file(next) }
             taking.shared()
             try expect(m.sharing == next.map(Sharing.file),"AirDrop, \(how): it closed what the next opening shares")
+        }
+    }
+    await test("T-780 a picture from a nearby iPhone goes into the form or the item it was asked for, however late it comes and whatever menu was opened meanwhile; when that is not open anymore, or TouchSafe locked, it is dropped with a word; two that wait do not change places") {
+        let o = await Offscreen(); defer { o.close() }
+        let m = o.model, cards = m.items.filter { $0.kind == .card && !$0.guardsPictures }, one = cards[0].id, two = cards[1].id
+        let file = Menus(o.desk).bar().items.compactMap(\.submenu).first { $0.title == "File" }!
+        let phone = NearbyPhone(o.window,file,try DemoPictures.card(Demo.full[0],.front))
+        @MainActor func opensFile() { file.delegate?.menuWillOpen?(file) }
+        @MainActor func asks() async throws { opensFile(); try await phone.choose() }
+        @MainActor func fresh() async { if !m.isOpen { await m.unlock() }; await o.until("no cover") { m.isOpen && !m.showsCover }; m.form = nil; m.notice = nil; m.path = []; await o.turn() }
+        @MainActor func form(_ id: UUID) async throws -> CardForm { m.form = nil; m.edit(id); await o.turn(); guard let form = m.form else { throw Failed(message:"no form") }; return form }
+        @MainActor func comes(_ what: String,into form: CardForm?) async throws {
+            await o.until(what,seconds:10) { m.form?.cutting != nil }
+            try expect(m.form?.cutting != nil && (form == nil || m.form === form),"\(what): not in its form")
+            try expect(m.notice == nil && phone.alerts == 0,"\(what): \(m.notice?.title ?? "") \(phone.alerts) alerts")
+        }
+        @MainActor func dropped(_ what: String,_ words: String) async throws {
+            for _ in 0..<8 { try await Task.sleep(for:.milliseconds(10)) }
+            try expect(m.form?.cutting == nil && m.form?.hasWork != true,"\(what): it went into the wrong form")
+            try expect(m.notice?.title == "The picture was not added" && m.notice?.text.contains(words) == true,"\(what): said \(m.notice?.title ?? "nothing") \(m.notice?.text ?? "")")
+            try expect(phone.alerts == 0,"\(what): macOS says an error of its own")
+        }
 
-            if !m.isOpen { await m.unlock() }
-            await o.until("no cover") { !m.showsCover }
-            fresh()
-            // The File menu offers it, and so does the button of the form. Any other menu says nothing about it.
-            let file = Menus(o.desk).bar().items.compactMap(\.submenu).first { $0.title == "File" }!, other = NSMenu(title:"Edit")
-            try expect(file.delegate === o.desk.cameraMenu,"the File menu does not say when it opens")
-            file.delegate?.menuWillOpen?(file)
-            try await then()
-            NotificationCenter.default.post(name:NSMenu.didBeginTrackingNotification,object:other)
-            let took = o.window.stage.readSelection(from:board)
-            if how == .own { await o.until("the form") { m.form != nil }; try expect(took && m.form != nil,"the picture of the iPhone is lost") }
-            else {
-                try expect(!took,"a nearby iPhone, \(how): it was taken"); try await quiet("a nearby iPhone")
-                if how == .again {
-                    try expect(!o.window.stage.readSelection(from:board),"a second late one was taken"); try await quiet("a second one")
-                    file.delegate?.menuWillOpen?(file)
-                    try expect(o.window.stage.readSelection(from:board),"the one that was asked for now is lost too"); await o.until("the form") { m.form != nil }
-                }
+        // Its own form, with the menu opened again meanwhile, and with another app in front when it comes.
+        await fresh(); var first = try await form(one); try await asks(); opensFile(); try await phone.answers(); try await comes("the same form",into:first)
+        await fresh(); first = try await form(one); try await asks(); o.watch.otherAppInFront(); try await phone.answers()
+        try await comes("behind another app",into:first); m.moved(to:.active)
+        // Another form is open now.
+        await fresh(); _ = try await form(one); try await asks(); let other = try await form(two); opensFile(); try await phone.answers()
+        try await dropped("another form","is not open anymore"); try expect(m.form === other,"the other form went away")
+        // From the page of an item: to that item, though another one is open now, and not into a form that was opened since.
+        await fresh(); m.path = [one]; await o.turn(); try await asks(); m.path = [two]; opensFile(); await o.turn(); try await phone.answers()
+        try await comes("the page of an item",into:nil); try expect(m.form?.item.id == one,"the form of the item that is open now")
+        await fresh(); m.path = [one]; await o.turn(); try await asks(); _ = try await form(two); try await phone.answers(); try await dropped("a form since","is not open anymore")
+        // For something new.
+        await fresh(); try await asks(); m.edit(two); await o.turn(); try await phone.answers(); try await dropped("something new","is not open anymore")
+        await fresh(); try await asks(); m.path = [two]; await o.turn(); try await phone.answers()
+        await o.until("the new form",seconds:10) { m.form != nil }; try expect(m.form?.isNew == true && m.form?.picksKind == true && m.notice == nil,"no new item, but \(m.form?.item.shownTitle ?? "nothing")")
+        // The form still cuts the picture before it: it comes after that one.
+        await fresh(); first = try await form(one); try await asks()
+        let photo = try DemoPictures.card(Demo.full[1],.back)
+        await m.cut(photo,into:first); try await phone.answers()
+        for _ in 0..<10 { try await Task.sleep(for:.milliseconds(10)) }
+        try expect(first.cutting?.data == photo,"it took the place of the picture that is being cut")
+        first.cutting = nil; try await comes("after the cut",into:first); try expect(first.cutting?.data != photo,"the wrong picture")
+        // Two that wait: the newer one is answered first, as macOS does it, and each goes where it was asked.
+        await fresh(); _ = try await form(one); try await asks(); let second = try await form(two); try await asks()
+        try await phone.answers(); try await comes("the second of two",into:second)
+        second.cutting = nil; try await phone.answers(); try await dropped("the first of two","is not open anymore")
+        // Canceled on the iPhone: nothing at all.
+        await fresh(); try await asks(); try await phone.answers(false); await o.turn(); try expect(m.form == nil && m.notice == nil,"something came of nothing")
+        // A lock: in the next opening, with the menu opened again, and while it is still locked. Then the word waits for the unlock.
+        await fresh(); _ = try await form(one); try await asks(); m.lock(); await fresh(); m.edit(two); await o.turn(); opensFile(); try await phone.answers()
+        try await dropped("the next opening","locked")
+        await fresh(); try await asks(); m.lock(); try await phone.answers(); await o.turn()
+        try expect(m.form == nil && m.notice == nil && phone.alerts == 0 && !m.isOpen,"while locked: \(phone.alerts) alerts")
+        await m.unlock(); await o.until("the word",seconds:10) { m.notice != nil }; try await dropped("while locked","locked"); try expect(m.form == nil,"a form after a lock")
+        // Scan Documents can bring a PDF, which is kept as a file.
+        await fresh(); first = try await form(one); let shots = first.shots.count
+        phone.board.clearContents(); phone.board.setData(DemoFiles.pdf,forType:.init(UTType.pdf.identifier))
+        try await asks(); try await phone.answers(); await o.until("the scan",seconds:10) { first.shots.count > shots }
+        try expect(first.shots.last?.file?.name == "Scan.pdf" && first.shots.count == shots+1 && phone.alerts == 0,"the scan is lost: \(first.shots.count-shots)")
+        // A macOS that hands it over after the command: after two requests nobody can tell whose it is, after one it is clear.
+        phone.board.clearContents(); phone.board.setData(photo,forType:.init(UTType.jpeg.identifier))
+        await fresh(); _ = try await form(one); try await asks(); try await phone.answers(false); try await asks(); try await phone.answers(false); _ = try await form(two)
+        try expect(o.window.stage.readSelection(from:phone.board),"not taken"); try await dropped("one of two after the command","again")
+        await fresh(); first = try await form(one); try await asks(); try await phone.answers(false)
+        try expect(o.window.stage.readSelection(from:phone.board),"not taken"); try await comes("after the command",into:first)
+    }
+    await test("T-781 on the Mac a file that is chosen in the panel goes into the form or the item it was asked for too, and is dropped with a word when that is not open anymore") {
+        let given = try scratchFolder().appendingPathComponent("Given.pdf"); try DemoFiles.pdf.write(to:given)
+        let o = await Offscreen(); defer { o.close() }
+        let m = o.model, cards = m.items.filter { $0.kind == .card && !$0.guardsPictures }, one = cards[0].id, two = cards[1].id
+        for what in ["its form","another form","the item","a form since"] {
+            m.form = nil; m.notice = nil; m.path = [one]; await o.turn()
+            if what.hasSuffix("form") { m.edit(one); await o.turn() }
+            o.desk.chooseFile()
+            if what == "another form" { m.form = nil; m.edit(two) } else if what == "a form since" { m.edit(two) } else if what == "the item" { m.path = [two] }
+            await o.turn()
+            let before = m.form?.shots.count ?? cards[0].photos.count
+            StandInWays.pick?(given)
+            if what == "its form" || what == "the item" {
+                await o.until(what,seconds:10) { m.form?.shots.contains { $0.file?.name == "Given.pdf" } == true }
+                try expect(m.form?.item.id == one && m.form?.shots.count == before+1 && m.notice == nil,"\(what): \(m.form?.item.shownTitle ?? "no form"), \(m.notice?.title ?? "")")
+            } else {
+                await o.until("the word, \(what)",seconds:10) { m.notice != nil }
+                try expect(m.form?.item.id == two && m.form?.shots.count == before && m.form?.hasWork == false && m.notice?.title == "The file was not added","\(what): \(m.form?.shots.count ?? 0) of \(before), said \(m.notice?.title ?? "nothing")")
             }
         }
     }
@@ -799,9 +904,11 @@ enum MacTests { @MainActor static func run() async {
         func allow(_ rights: Int) throws { for each in [kept,refused] { try FileManager.default.setAttributes([.posixPermissions:rights],ofItemAtPath:each.path) } }
         try allow(0o500); defer { try? allow(0o700) }
         do { let o = await Offscreen(); o.close() }
+        Remembered.waitForErased(beside:cut)            // it goes on beside the start
         try expect(!there(cut) && !there(around) && there(other) && there(kept.appendingPathComponent("Card.jpg")) && Set(noted()) == [kept.path,away],"after the start: \(there(cut)), \(there(around)), \(there(other)), \(noted())")
         try allow(0o700)
         do { let o = await Offscreen(); o.close() }
+        Remembered.waitForErased(beside:kept)
         try expect(!there(kept) && there(refused.deletingLastPathComponent()) && noted() == [away],"not tried again: \(noted())")
         UserDefaults.standard.set(nil,forKey:"copyFolders")
     }
@@ -1007,6 +1114,47 @@ enum MacTests { @MainActor static func run() async {
             try expect(!code.contains("perform(withItems:") && !code.contains("NSSharingServicePicker(") && !code.contains("NSSharingService(named:"),"\(name) shares without HandOff")
         }
     }
+    await test("T-682 every request to share opens a menu of its own, also when it comes before the page was drawn without the one before: the same picture or another one, a file, a card and a panel; one that was taken back opens none, and nothing stays in front of the page") {
+        let o = await Offscreen(.full); defer { o.close(); StandInWays.opened = nil }
+        let m = o.model, item = m.items.first { $0.kind == .card && $0.pictures.count > 1 }!
+        guard let one = Packet(try await m.photo(item.pictures[0].id),name:"Card front"), let two = Packet(try await m.photo(item.pictures[1].id),name:"Card back") else { throw Failed(message:"no pictures") }
+        func draw() { o.window.contentView!.superview!.layoutSubtreeIfNeeded() }
+        @MainActor func rests(_ what: String,_ menus: Int) async throws {
+            await o.until("\(what): its menu") { StandInWays.menus.count >= menus && m.sharing == nil }; await o.turn(); await o.turn()
+            try expect(StandInWays.menus.count == menus && m.sharing == nil && o.desk.front == .nothing,"\(what): \(StandInWays.menus.count-menus) menus too many, and in front is \(o.desk.front)")
+            StandInWays.menu?.dismiss(); await o.turn(); try expect(!m.menuOpen,"\(what): a menu stays")
+        }
+        // Asked again the moment the menu opens. The page still shows the request before.
+        for (what,next) in [("the same picture",one),("another picture",two)] {
+            let n = StandInWays.menus.count
+            StandInWays.opened = { m.sharing = .sheet(next) }
+            m.sharing = .sheet(one); try await rests(what,n+2)
+        }
+        // Another one after the first was drawn, and before its menu opened
+        var n = StandInWays.menus.count
+        m.sharing = .sheet(one); draw(); m.sharing = .sheet(two); try await rests("one in place of another",n+1)
+        // Taken back, before and after it was drawn
+        n = StandInWays.menus.count
+        m.sharing = .sheet(one); m.sharing = nil; await o.turn(); m.sharing = .sheet(one); draw(); m.sharing = nil; try await rests("taken back",n)
+        // A file: another one in its place at that moment
+        @MainActor func copy(_ name: String) throws -> OpenedFile { try FileCopies.write(Data("made up".utf8),of:PhotoInfo(id:UUID(),side:.other,width:0,height:0,file:FileInfo(name:name,type:"com.adobe.pdf",size:7)),in:item.id,scratch:m.phone.scratch()) }
+        let lease = try copy("Lease.pdf"), deed = try copy("Deed.pdf"); n = StandInWays.menus.count
+        StandInWays.opened = { m.sharing = nil; m.sharing = .file(deed) }
+        m.sharing = .file(lease); await o.until("the menu of the other file") { StandInWays.menus.count == n+2 }; await o.turn()
+        try expect((StandInWays.menu?.items.first as? QuietFile)?.url == deed.url && m.sharing == .file(deed),"no menu for the other file"); m.sharing = nil; await o.turn()
+        // A card that is sent back, and made once more at that moment
+        n = StandInWays.menus.count; var again: URL?
+        await m.showPeople(.cardSent); await o.until("the menu of the card") { StandInWays.menus.count == n+1 }; m.sendReplyAgain(); again = m.people.cardFile
+        await o.until("the menu of the other card") { StandInWays.menus.count == n+2 }; await o.turn()
+        try expect(again != nil && (StandInWays.menu?.items.first as? QuietFile)?.url == again,"no menu for the other card"); m.closeCard(); await o.turn()
+        // A panel of a page, closed and asked for again before anything was drawn
+        let page = PhotoPage.Box(), window = NSWindow(contentRect:NSRect(x:0,y:0,width:100,height:100),styleMask:[],backing:.buffered,defer:true)
+        window.isReleasedWhenClosed = false; window.contentView = NSHostingView(rootView:PhotoPage(box:page).environment(m)); defer { window.contentView = nil }
+        let panels = StandInPanels.photos.count
+        page.panel.show(m); await o.until("the panel") { window.contentView?.layoutSubtreeIfNeeded(); return StandInPanels.photos.count == panels+1 }
+        page.panel.open = false; page.panel.show(m); await o.until("the panel again") { window.contentView?.layoutSubtreeIfNeeded(); return StandInPanels.photos.count == panels+2 }
+        try expect(StandInPanels.photos.count == panels+2 && page.panel.open,"\(StandInPanels.photos.count-panels) panels for two requests")
+    }
     await test("T-681 the share menu of a picture closes with its page, when iCloud took the item or the picture away, when something else opens over it, and its Copy gets nothing then; a file that is also saved stays for the app that still takes it") {
         let o = await Offscreen(); defer { o.close() }
         let m = o.model, item = m.items.first { $0.kind == .card && $0.pictures.count > 1 }!, here = m.here!
@@ -1130,7 +1278,7 @@ enum MacTests { @MainActor static func run() async {
             // From every place a window can have been moved to, also past an edge, after the displays changed.
             for x in stride(from:area.frame.minX-900,through:area.frame.maxX+900,by:300) { for y in stride(from:area.frame.minY-900,through:area.frame.maxY+900,by:300) {
                 let kept = Placement.kept(CGRect(origin:CGPoint(x:x,y:y),size:size),full:size,in:[main,area])
-                try expect(main.visible.contains(kept) || area.visible.contains(kept),"from \(x) \(y), \(name): \(kept)")
+                try expect(Placement.covers([main,area],kept),"from \(x) \(y), \(name): \(kept)")
             } }
         } }
         try expect(Placement.frame(usual,in:main.visible) == CGRect(x:196,y:189,width:1120,height:760),"on a 14-inch MacBook Pro: \(Placement.frame(usual,in:main.visible))")
@@ -1207,7 +1355,7 @@ enum MacTests { @MainActor static func run() async {
         areas = [main,above]; window.displaysChanged()
         try expect((main.visible.contains(window.frame) || above.visible.contains(window.frame)) && window.frame.size == now.size,"unplugged under it: \(window.frame)")
         // Partly hidden, as after a Dock that grew or a display that became smaller: back inside, no further than needed.
-        areas = [main]; window.setFrame(NSRect(x:900,y:200,width:1000,height:700),display:false); window.displaysChanged()
+        window.setFrame(NSRect(x:900,y:200,width:1000,height:700),display:false); areas = [main]; window.displaysChanged()
         try expect(window.frame == NSRect(x:512,y:200,width:1000,height:700),"partly hidden: \(window.frame)")
 
         // A screen shorter than the least height: that gives way too, and comes back with the room.
@@ -1276,6 +1424,143 @@ enum MacTests { @MainActor static func run() async {
             try expect(!code.contains("AutosaveName") && !code.contains(".center()") && (name == "Stage.swift" || !code.contains("makeKeyAndOrderFront(")) && (name == "WindowPlace.swift" || !code.contains("NSScreen")),"\(name) opens the window its own way")
         }
     }
+    await test("T-782 a display that goes, or becomes smaller, takes no size away from the Mac window, also when macOS fits the window first: with room again it has its size, and is where it was; across two displays it stays; what the person did since counts") {
+        let real = (WindowPlace.screens,WindowPlace.mouse,WindowPlace.pressed)
+        let o = await Offscreen(); defer { o.close(); (WindowPlace.screens,WindowPlace.mouse,WindowPlace.pressed) = real; UserDefaults.standard.removeObject(forKey:"windowSize") }
+        var areas = [main,left]
+        WindowPlace.screens = { areas }; WindowPlace.mouse = { CGPoint(x:-1000,y:500) }
+        // On the large display on the left, dragged to this size and then moved.
+        let large = NSSize(width:2000,height:1200), home = NSRect(x:-2300,y:200,width:2000,height:1200)
+        @MainActor func fresh() -> QuietWindow {
+            areas = [main,left]; WindowPlace.size = large; WindowPlace.ask(typed:false)
+            let window = QuietWindow(o.desk); window.open(); window.setFrame(home,display:false)
+            return window
+        }
+        // What macOS does by itself when displays change, before it tells the app: the window goes to a display that is there, and fits.
+        @MainActor func fits(_ window: QuietWindow,_ area: ScreenArea) {
+            let f = window.frame, w = min(f.width,area.visible.width), h = min(f.height,area.visible.height)
+            window.setFrame(NSRect(x:area.visible.minX,y:area.visible.maxY-h,width:w,height:h),display:false)
+        }
+        @MainActor func changes(_ window: QuietWindow,_ to: [ScreenArea],macOSFits: Bool) { areas = to; if macOSFits { fits(window,to[0]) }; window.displaysChanged() }
+        for first in [false,true] {
+            let how = first ? "macOS fits it first" : "the app fits it"
+            // The large one is unplugged and comes back; and one display that gets fewer points and then its own again.
+            for (what,without) in [("unplugged",[main]),("a lower resolution",[main,display(-2560,100,1280,720)]),("only a short one is left",[short])] {
+                let window = fresh(); defer { window.contentView = nil }
+                changes(window,without,macOSFits:first)
+                try expect(without.contains { $0.visible.contains(window.frame) } && window.frame.width < large.width,"\(how), \(what): \(window.frame)")
+                changes(window,without,macOSFits:false)         // macOS says it more than once
+                changes(window,[main,left],macOSFits:false)
+                try expect(window.frame == home,"\(how), \(what), and back: \(window.frame)")
+                try expect(WindowPlace.size == large,"\(how), \(what): \(String(describing:WindowPlace.size)) is remembered")
+            }
+            // Moved since: it stays on that display, and grows there when that one has room.
+            var window = fresh(); changes(window,[short],macOSFits:first)
+            window.setFrameOrigin(NSPoint(x:0,y:window.frame.minY)); changes(window,[main],macOSFits:first)
+            try expect(window.frame.size == main.visible.size,"\(how), moved: \(window.frame)")
+            changes(window,[left],macOSFits:first); try expect(window.frame.size == large,"\(how), moved, then a large one: \(window.frame)")
+            window.contentView = nil
+            // An edge dragged on the small display: that side is the person's, the other one comes back.
+            window = fresh(); changes(window,[main],macOSFits:first)
+            WindowPlace.pressed = { true }; window.stage.viewWillStartLiveResize(); WindowPlace.pressed = { false }
+            window.setFrame(NSRect(origin:window.frame.origin,size:NSSize(width:1100,height:window.frame.height)),display:false); window.stage.viewDidEndLiveResize()
+            try expect(WindowPlace.size == NSSize(width:1100,height:1200),"\(how), dragged: \(String(describing:WindowPlace.size))")
+            changes(window,[left],macOSFits:false); try expect(window.frame.size == NSSize(width:1100,height:1200),"\(how), dragged, and room: \(window.frame)")
+            window.contentView = nil
+            // Small enough for the other display: it stays there.
+            window = fresh(); window.setFrame(NSRect(x:-2300,y:200,width:1000,height:700),display:false); changes(window,[main],macOSFits:first)
+            let there = window.frame; changes(window,[main,left],macOSFits:false)
+            try expect(there.size == NSSize(width:1000,height:700) && window.frame == there,"\(how), it had room: \(window.frame)")
+            window.contentView = nil
+            // In the Dock or in full screen meanwhile, on a display that is short then.
+            for full in [false,true] {
+                window = fresh(); if full { window.goesFull(); window.setFrame(left.frame,display:false); window.full = true } else { window.inDock = true }
+                changes(window,[short],macOSFits:false)
+                if full { window.setFrame(home,display:false); window.full = false } else { window.inDock = false }
+                if first { fits(window,short) }
+                window.comesBack()
+                try expect(short.visible.contains(window.frame),"\(how), back on a short one: \(window.frame)")
+                changes(window,[main,left],macOSFits:false); try expect(window.frame == home,"\(how), back, and room: \(window.frame)")
+                window.contentView = nil
+            }
+        }
+        // Across two displays, whole on both together: another one comes and goes, and it stays, in its size.
+        let window = fresh(); defer { window.contentView = nil }
+        let across = NSRect(x:-1200,y:150,width:2400,height:700); window.setFrame(across,display:false)
+        for other in [[main,left,below],[main,left]] { changes(window,other,macOSFits:false); try expect(window.frame == across,"across two: \(window.frame)") }
+        changes(window,[main],macOSFits:false); try expect(main.visible.contains(window.frame) && window.frame.width == main.visible.width,"one of the two went: \(window.frame)")
+        changes(window,[main,left],macOSFits:false); try expect(window.frame == across && WindowPlace.size == large,"both again: \(window.frame) \(String(describing:WindowPlace.size))")
+    }
+    await test("T-783 the iCloud note below the list is never cut off, at every text size and in the smallest window: all of it, or the short words, and the list stays in view; in standard letters and the usual window it is all of it") {
+        defer { TextSize.now.set(1) }
+        for sky in [DemoSky.behind,.foreign,.older,.offline,.other] { for size in [NSSize(width:1120,height:760),SafeWindow.least] {
+            let o = await Offscreen(.mixed,size,sky:sky); defer { o.close() }
+            await o.until("the note, \(sky)") { o.model.desk.status.problem != nil || o.model.desk.status.otherAccount }
+            o.model.desk.page = nil; o.model.desk.question = nil
+            let words = CloudNote.words(o.model.desk.status)
+            for step in TextSize.steps.indices {
+                TextSize.now.set(step); await o.settle()
+                guard let note = o.spoken().first(where:{ $0.role == "AXButton" && $0.label == CloudLine.spoken(words.title,words.detail) })?.node as? any NSAccessibilityElementProtocol else { throw Failed(message:"\(sky): no note") }
+                let frame = note.accessibilityFrame()
+                // As high as the words need. A line can end a word later there than here, for less than a point of width.
+                @MainActor func high(_ detail: String?) -> [CGFloat] {
+                    [0,1].map { more in NSHostingController(rootView:CloudLine(title:words.title,detail:detail) {}.environment(\.dynamicTypeSize,TextSize.now.kind)).sizeThatFits(in:CGSize(width:frame.width+more,height:10_000)).height }
+                }
+                func fits(_ needed: [CGFloat]) -> Bool { needed.contains { abs(frame.height-$0) <= 1 } }
+                let what = "\(sky), \(TextSize.steps[step].title), \(Int(size.width))", (whole,short) = (high(words.detail),high(words.short))
+                try expect(fits(whole) || fits(short),"\(what): \(frame.height) high, all of it needs \(whole) and the short words \(short)")
+                if step == 1, size != SafeWindow.least { try expect(fits(whole),"\(what): not all of it") }
+                let bottom = o.window.frame.minY
+                try expect(frame.minY >= bottom && frame.maxY <= o.window.frame.maxY-(TextSize.now.by*60+120),"\(what): out of the window, or no list above it: \(frame.minY-bottom) to \(frame.maxY-bottom)")
+            }
+        } }
+    }
+    await test("T-784 the Recovery Key field and Paste are in view when the page opens, at every text size and in the smallest window; what does not fit is cut at the edge above the buttons, so the page plainly goes on") {
+        defer { TextSize.now.set(1) }
+        for sky in [DemoSky.typed,.foreign,.behind,.unproven,.missing,.ready] { for size in [NSSize(width:1120,height:760),SafeWindow.least] { for step in TextSize.steps.indices {
+            TextSize.now.set(step)
+            let o = await Offscreen(.mixed,size,sky:sky); defer { o.close() }
+            o.model.desk.page = .connect; await o.settle()
+            if sky == .ready { try await o.press("Type Another Recovery Key"); await o.settle() }
+            let what = "\(sky), \(TextSize.steps[step].title), \(Int(size.width))", all = o.spoken()
+            @MainActor func frame(_ role: String?,_ says: (String) -> Bool) throws -> CGRect {
+                guard let one = all.last(where:{ (role == nil || $0.role == role) && says($0.label) })?.node as? any NSAccessibilityElementProtocol else { throw Failed(message:"\(what): not on the page: \(role ?? "words")") }
+                return one.accessibilityFrame()
+            }
+            let field = try frame("AXTextField") { $0 == "Recovery Key" }, paste = try frame("AXButton") { $0 == "Paste" }, edge = try frame("AXButton") { $0 == "Not Now" }.maxY+12
+            try expect(field.minY >= edge && paste.minY >= edge && field.maxY <= o.window.frame.maxY,"\(what): the field ends \(Int(edge-field.minY)) and Paste \(Int(edge-paste.minY)) points below the edge")
+            // The words are all there, or a part of them shows above the edge.
+            let words = try frame("AXStaticText") { $0.count > 50 && $0.hasSuffix(".") }
+            try expect(words.minY >= edge || words.maxY >= edge+12,"\(what): nothing shows that there are words below: \(Int(words.maxY-edge))")
+            if step == 1, size != SafeWindow.least { try expect(words.minY > field.maxY,"\(what): the page looks other than before") }
+        } } }
+    }
+    await test("T-786 a question whose words do not all fit says that there is more below, until its end is in view; one that fits says nothing of it") {
+        defer { TextSize.now.set(1) }
+        for (step,size,cut) in [(1,NSSize(width:1120,height:760),false),(5,SafeWindow.least,true)] as [(Int,NSSize,Bool)] {
+            TextSize.now.set(step)
+            let o = await Offscreen(.mixed,size,sky:.on); defer { o.close() }
+            o.model.desk.question = .off; await o.settle()
+            // The line is not for VoiceOver, so it is looked for in the picture: its color, between the words and the first button.
+            @MainActor func line() throws -> Int {
+                guard let first = o.spoken().first(where:{ $0.role == "AXButton" && $0.label == CloudDesk.Question.off.go })?.node as? any NSAccessibilityElementProtocol else { throw Failed(message:"no button") }
+                let page = o.draw(), at = first.accessibilityFrame(), edge = Int((o.window.frame.maxY-at.maxY)*2)
+                var found = 0
+                for y in max(0,edge-70)..<(edge-8) { for x in stride(from:Int((at.minX-o.window.frame.minX)*2)+60,to:Int((at.maxX-o.window.frame.minX)*2)-60,by:1) {
+                    let p = page.bitmapData!+y*page.bytesPerRow+x*4
+                    if p[0] < 70, p[1] > 80, p[2] > 70, Int(p[1]) > Int(p[0])+50 { found += 1 }
+                } }
+                return found
+            }
+            let before = try line()
+            try expect(cut ? before > 100 : before == 0,"\(cut ? "cut" : "whole"): \(before) points of the line")
+            guard cut else { continue }
+            func all(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? [])+view.subviews.flatMap(all) }
+            for each in all(o.window.contentView!) { if let page = each.documentView { page.scroll(NSPoint(x:0,y:page.isFlipped ? page.bounds.maxY : 0)) } }
+            await o.settle(); let after = try line()
+            try expect(after == 0,"at the end it still says that there is more: \(after)")
+        }
+    }
     await test("T-2 every screen of the Mac app opens") {
         var list: Data?
         for screen in Pictures.all {
@@ -1288,7 +1573,7 @@ enum MacTests { @MainActor static func run() async {
             try expect(o.window.sheets.isEmpty && (o.window.childWindows ?? []).isEmpty,"\(screen.name) is in a window of its own, outside the cover")
             if screen.name == "list" { list = after.tiffRepresentation }
             // These come by themselves, so they are compared with the plain list.
-            let comes = ["cloud-note","cloud-older","cloud-behind"].contains(screen.name)
+            let comes = ["cloud-note","cloud-older","cloud-behind"].contains(screen.name) || screen.name.contains("note-") || screen.name.contains("key-")
             if comes { try expect(list != nil && list != after.tiffRepresentation,"\(screen.name) is not there") }
             if screen.name != "list", !comes, screen.opens, screen.scenario == .mixed { try expect(before.tiffRepresentation != after.tiffRepresentation,"\(screen.name) shows nothing new") }
             o.close()

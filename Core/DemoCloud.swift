@@ -42,7 +42,7 @@ struct DemoCloud: CloudService {
     func join(password: String?,_ own: Data?) async throws -> CloudSecret {
         try? await Task.sleep(for:.seconds(0.5))
         // One that was replaced connects nothing, and gives the items that it opens.
-        if own == nil, let password, samePassword(password,Demo.oldPassword) { throw OldKey(password:Demo.oldPassword,certain:true,others:2,newest:Date()) }
+        if own == nil, let password, samePassword(password,Demo.oldPassword) { throw OldKey(password:Demo.oldPassword,certain:true,others:2,newest:Date(),unread:sky == .ready ? Unread(away:1,broken:1,newer:1) : Unread(),connects:sky == .ready) }
         guard password == nil || samePassword(password!,Demo.password) else { throw Problem(FaceGuard.wrong) }
         return secret
     }
@@ -105,7 +105,7 @@ actor DemoCloudSession: VaultSession {
     func startedOver(_ secret: CloudSecret) async throws -> [Item] { now.status = CloudStatus(on:true,passwordSaved:false); return await items() }
     func oldItems(_ key: OldKey,without: Bool,while pass: StepPass) async throws -> OldItems {
         _ = try await vault.save(Demo.lost,adding:[])
-        return OldItems(items:[Demo.lost.title,"Harbor Bank"],pictures:3,left:["Back picture of Harbor Bank"])
+        return OldItems(items:[Demo.lost.title,"Harbor Bank"],pictures:3,left:["Back picture of Harbor Bank"],unread:sky == .ready ? Unread(away:1,broken:1,newer:1) : Unread(),connects:key.connects)
     }
     func changeKey(_ secret: CloudSecret) async throws { now.status.passwordSaved = false }
     func disconnect() async throws { now.status = CloudStatus() }
@@ -121,7 +121,7 @@ actor DemoCloudSession: VaultSession {
     func remove(device: UUID) async throws { now.devices.removeAll { $0.id == device } }
     func copies() async -> [DailyCopy] { (1...3).map { DailyCopy(id:"copy \($0)",day:Date(timeIntervalSince1970:TimeInterval(VaultBody.demoNow-$0*86_400))) } }
     func items(in copy: DailyCopy) async throws -> [Item] { await items().filter { $0.id != Demo.lost.id }+[Demo.lost] }
-    func bring(_ item: UUID,from copy: DailyCopy) async throws -> Brought { Brought(items:try await vault.save(Demo.lost,adding:[])) }
+    func bring(_ item: UUID,from copy: DailyCopy,without: Set<UUID>) async throws -> Brought { Brought(items:try await vault.save(Demo.lost,adding:[])) }
     func eraseCheck() async -> EraseCheck { try? await Task.sleep(for:.seconds(0.3)); return EraseCheck(devices:now.devices.filter { !$0.isThis }) }
     func eraseCloud() async throws -> Erased {
         guard await eraseCheck().mayErase else { throw Problem(CloudWords.stillUsed) }

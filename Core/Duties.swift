@@ -33,6 +33,7 @@ struct News: Equatable, Sendable {
 struct Sight: Sendable {
     enum File: Sendable {
         case read(News)
+        case earlier(News)              // locked with an earlier Recovery Key that is over, see Own.readOnly. It has no say
         case waiting                    // not here yet, or not readable just now
         case broken                     // complete, and it does not open
         case newer                      // from a newer version. Left alone
@@ -41,10 +42,17 @@ struct Sight: Sendable {
     var complete = false                // iCloud says that this is everything there is
     var devices: [UUID:File] = [:]      // every device that was not removed, this one included
     var photos: Set<UUID> = []
+    var waited = false                  // what iCloud names and does not bring had all the time that it gets, see CloudBox.overdue
 
+    // Whether nothing that is still on its way could change something here
+    var isHere: Bool { waited || complete && !devices.values.contains { if case .waiting = $0 { true } else { false } } }
     var news: [News] { devices.values.compactMap { if case .read(let news) = $0 { news } else { nil } } }
     var readAll: Bool { complete && news.count == devices.count }
+    // Whether every file was read or has no say. Enough to send a picture again, and not to erase one: that device did not answer.
+    var knownAll: Bool { complete && devices.values.allSatisfy { switch $0 { case .read, .earlier: true; default: false } } }
     func news(_ device: UUID) -> News? { if case .read(let news)? = devices[device] { news } else { nil } }
+    // Its last word about itself, also in a file of a key that is over
+    func said(_ device: UUID) -> News? { switch devices[device] { case .read(let news)?, .earlier(let news)?: news; default: nil } }
 }
 
 // What this device keeps in its own Keychain. It never goes down, so it shows that a vault is older. It is
@@ -67,12 +75,15 @@ extension VaultBody {
         return noting { $0.account = account; $0.unsent.formUnion(held.subtracting(good).intersection(here)); $0.damaged = [] }
     }
     func combined(with sight: Sight,now: Int) -> VaultBody {
-        belongs(to:sight.account) ? combined(with:sight.news.map(\.body),now:now).sharingCombined(with:sight.news,now:now) : self
+        guard belongs(to:sight.account) else { return self }
+        // A copy gives way to a file that is still on its way too, see Change.copies.
+        let met = combined(with:sight.news.map(\.body),now:now)
+        return (sight.isHere ? met.settledIn : met).sharingCombined(with:sight.news,now:now)
     }
 
     // This device's file
     func news(needed: Set<UUID>,here: Set<UUID>) -> News {
-        var sent = self
+        var sent = settledIn
         (sent.own,sent.rest) = (Own(),[:])
         sent.seen[device] = count           // also without a change of its own, so that everybody knows of this device
         sent.sharing = SharingBook()        // it goes as its own field
@@ -84,13 +95,15 @@ extension VaultBody {
             && Set(removals).isSuperset(of:news.body.removals) && news.body.labels.allSatisfy { id,label in labels[id].map { $0.newer(label) == $0 } ?? false }
     }
     // Whether this device's own file may be written over. A file that nobody can read does not know
-    // more, as long as this vault is not an older one.
+    // more, as long as this vault is not an older one. What is still a copy, see Change.copies, waits for the files that it
+    // could have to give way to: once it was sent it is a change like any other.
     func mayWrite(_ sight: Sight,_ remembered: KeychainNote?) -> Bool {
         guard belongs(to:sight.account), !needsNewName(sight,remembered) else { return false }
+        guard sight.isHere || !hasCopies else { return false }
         switch sight.devices[device] {
         case nil: return sight.complete
         case .read(let news): return knows(news)
-        case .broken: return remembered?.device == device && remembered?.count == count
+        case .broken, .earlier: return remembered?.device == device && remembered?.count == count
         case .waiting, .newer: return false
         }
     }
@@ -163,7 +176,7 @@ extension VaultBody {
     // when it was removed, or when its own file, read just now, says that it turned iCloud off. A device without a file
     // here, or whose file is late, locked with another Recovery Key or from a newer version, still counts.
     func stillUsing(_ sight: Sight) -> Set<UUID> {
-        Set(seen.keys).union(sight.devices.keys).subtracting(away).subtracting(mine).filter { sight.news($0)?.off != true }
+        Set(seen.keys).union(sight.devices.keys).subtracting(away).subtracting(mine).filter { sight.said($0)?.off != true }
     }
     var remembered: KeychainNote { KeychainNote(device:device,count:count,earlier:own.earlier) }
     // Files of earlier names whose contents are in this device's own file by now. They are removed, and
@@ -182,7 +195,7 @@ extension VaultBody {
         // Sending again is only safe when nobody can have erased the photo unnoticed. It counts for a
         // photo that only another device still has in its vault too: this may be the last picture.
         let wanted = held.union(needed(sight)).subtracting(good).intersection(here)
-        let again = sight.readAll && sight.news.allSatisfy(knows) ? wanted.subtracting(sight.photos) : []
+        let again = sight.knownAll && sight.news.allSatisfy(knows) ? wanted.subtracting(sight.photos) : []
         return have.intersection(own.unsent).union(again)
     }
     // Somebody found these damaged. Each is written again if the file in iCloud differs from the one here.
@@ -247,7 +260,7 @@ extension VaultBody {
     // Copies of the vault
     var dailyCopy: VaultBody {
         var copy = news(needed:[],here:[]).body
-        copy.items = items.filter { $0.standing == .list }.map { item in var item = item; item.photos.removeAll { $0.standing != .list }; return item }
+        copy.items = copy.items.filter { $0.standing == .list }.map { item in var item = item; item.photos.removeAll { $0.standing != .list }; return item }
         return copy
     }
     // The daily copies that still hold something that was deleted for good, each as it has to be written again.

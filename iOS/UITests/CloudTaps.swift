@@ -122,6 +122,12 @@ extension Taps {
         wait(app.staticTexts["One more step"],"the page after Cancel"); XCTAssertNotEqual(box.value as? String,old,"the old key stays in the field")
         type(old); app.typeText("\n"); wait(app.buttons["Get My Items"],"the question again"); press("Get My Items")
         wait(app.staticTexts["Your items are here"],"what came"); sleep(1); keep("2came")
+        // One touch connects, and another key can be typed all the same. The longest question and result, also in the largest letters.
+        for (more,name) in [(["-look","dark"],"5"),(big,"6large-")] {
+            sky("ready","cloud",more); let another = app.buttons["Type Another Recovery Key"]; reach(another,6); sleep(1); keep(name+"ready"); another.tap(); reach(box,6); keep(name+"field")
+            XCTAssert(app.buttons["Use the Key from iCloud Keychain"].exists,"no way back"); type(old); app.typeText("\n"); wait(app.staticTexts["A newer Recovery Key replaced this one"],"the question"); sleep(1); keep(name+"question")
+            reach(app.buttons["Go On Without Them"],8); keep(name+"question-end"); press("Go On Without Them"); wait(app.staticTexts["Your items are here"],"what came"); sleep(1); keep(name+"came")
+        }
         for (name,title) in [("unproven","One more step"),("missing","One more step"),("foreign","iCloud has another Recovery Key")] {
             sky(name,"cloud"); wait(app.staticTexts[title],"the page \(name)"); sleep(1); keep("3\(name)"); XCTAssertEqual(app.buttons["Start Over in iCloud"].exists,name != "foreign","\(name): Start Over")
             sky(name,"cloud",big+["-look","dark"]); wait(app.staticTexts[title],"the page \(name), large"); reach(app.textFields["Recovery Key"],6); sleep(1); keep("4\(name)-large")

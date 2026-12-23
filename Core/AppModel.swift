@@ -639,11 +639,15 @@ struct SystemPanel {
     var viewing: Viewing? { didSet { coverAll() } }            // the picture that fills the screen
     var sharing: Sharing? {
         didSet {
+            if sharing != nil { shareRequest += 1 }
             coverAll()
             if case .sheet = oldValue { phone.eraseLeftovers() }
             if case .file(let copy) = oldValue, sharing != oldValue { FileCopies.erase(copy) }
         }
     }
+    // Goes up with every request to share, so that each is one of its own. A page that is drawn late never sees that `sharing` was
+    // nil in between, and would take the next picture for the one before.
+    private(set) var shareRequest = 0
     // The file in Apple's viewer. Its decrypted copy goes as soon as it is closed or another takes its place.
     var opened: OpenedFile? { didSet { if oldValue != opened { FileCopies.erase(oldValue); coverAll() } } }
     @ObservationIgnored private var opening = false         // a file is being decrypted for the viewer or the share sheet

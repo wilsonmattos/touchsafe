@@ -163,6 +163,7 @@ import SwiftUI
         var window: NSWindow? { var scope = NSSharingService.SharingContentScope.item; return service.delegate?.sharingService?(service,sourceWindowForShareItems:items,sharingContentScope:&scope) }
     }
     static var menus: [Menu] = []
+    static var opened: (@MainActor () -> Void)?             // what happens the moment the next menu opens, before anything is drawn again
     static var menu: Menu? { menus.last.flatMap { $0.closed ? nil : $0 } }
     // The save panel that is open: what it was asked, its answer, and how often one was told to close.
     static var file: URL?, note = "", page: NSWindow?, answer: (@MainActor (URL?) -> Void)?, asked = 0, closed = 0
@@ -172,6 +173,7 @@ import SwiftUI
         Desk.show = { _,answer in pick = answer; picks += 1; return nil }
         HandOff.menu = { items,delegate,view in
             let menu = Menu(items,delegate,view); menus.append(menu)
+            if let act = opened { opened = nil; act() }
             return { menu.closed = true }
         }
         FileSave.ask = { file,note,page,chosen in

@@ -52,8 +52,9 @@ struct CloudSettings: View {
     }
 }
 
-private struct CloudLine: View {
+struct CloudLine: View {
     let title: String, detail: String?, action: () -> Void
+    static func spoken(_ title: String,_ detail: String?) -> String { [title,detail].compactMap { $0 }.joined(separator:", ") }
     var body: some View {
         Button(action:action) {
             HStack(spacing:12) {
@@ -64,10 +65,10 @@ private struct CloudLine: View {
                 .multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
                 Image(systemName:"chevron.right").font(.body.weight(.semibold)).foregroundStyle(Theme.faint).accessibilityHidden(true)
             }
-            .padding(.horizontal,16).padding(.vertical,10).frame(minHeight:Metrics.button)
+            .padding(.horizontal,16).padding(.vertical,10).frame(minHeight:Metrics.button).fixedSize(horizontal:false,vertical:true)      // never cut off with "…"
         }
         .buttonStyle(RowStyle())
-        .accessibilityLabel([title,detail].compactMap { $0 }.joined(separator:", "))
+        .accessibilityLabel(Self.spoken(title,detail))
     }
 }
 
@@ -77,10 +78,11 @@ struct CloudNote: View {
     var body: some View {
         let status = model.desk.status
         if status.on, status.otherAccount || status.problem != nil {
-            VStack(spacing:0) {
-                CloudLine(title:status.otherAccount ? "Another Apple Account" : status.leftBehind ? "TouchSafe Was Started Over" : status.foreign ? "iCloud Has Another Recovery Key" : status.keyChanged ? "Type the New Recovery Key" : status.older != nil ? "Connect Your Other Device" : status.unsent ? "Not sent to iCloud yet" : "iCloud",detail:status.otherAccount ? "Choose what to do" : status.problem) {
-                    if status.otherAccount || status.older != nil { model.desk.page = .connect } else { model.settings = true }
-                }
+            let words = Self.words(status)
+            // Beside the list of the Mac there is not always room for all of it, and half a sentence says nothing.
+            ViewThatFits(in:.vertical) {
+                line(words.title,words.detail,status)
+                line(words.title,words.short,status).accessibilityLabel(CloudLine.spoken(words.title,words.detail))
             }
             .slab().padding(.top,20)
         } else if !status.on, status.gone || status.unfinished {
@@ -89,6 +91,17 @@ struct CloudNote: View {
             }
             .slab().padding(.top,20)
         }
+    }
+    private func line(_ title: String,_ detail: String?,_ status: CloudStatus) -> some View {
+        CloudLine(title:title,detail:detail) { if status.otherAccount || status.older != nil { model.desk.page = .connect } else { model.settings = true } }
+    }
+    // short: as Settings says it, or where all of it is. A touch opens that page.
+    static func words(_ status: CloudStatus) -> (title: String,detail: String?,short: String) {
+        if status.otherAccount { return ("Another Apple Account","Choose what to do","Choose what to do") }
+        let (title,short) = status.leftBehind ? ("TouchSafe Was Started Over","Type the new key, or begin again") : status.foreign ? ("iCloud Has Another Recovery Key","Type it, or begin again")
+            : status.keyChanged ? ("Type the New Recovery Key","It was changed on another device") : status.older != nil ? ("Connect Your Other Device","It has another Recovery Key")
+            : (status.unsent ? "Not sent to iCloud yet" : "iCloud","Settings says why")
+        return (title,status.problem,short)
     }
 }
 
@@ -113,7 +126,7 @@ private struct CloudPages: ViewModifier {
 }
 private extension View {
     func cloudQuestion(when front: Bool) -> some View { modifier(CloudQuestion(front:front)) }
-    func page() -> some View { foregroundStyle(Theme.ink).padding(.horizontal,Metrics.gap).padding(.top,28).padding(.bottom,Metrics.gap).column() }
+    func page(top: CGFloat = 28) -> some View { foregroundStyle(Theme.ink).padding(.horizontal,Metrics.gap).padding(.top,top).padding(.bottom,Metrics.gap).column() }
 }
 private struct CloudQuestion: ViewModifier {
     @Environment(AppModel.self) private var model
@@ -151,24 +164,46 @@ private struct ConnectPage: View {
     private var foreign: Bool { model.desk.status.foreign }         // connected, and the files in iCloud have a key it never had
     private var changed: Bool { model.desk.status.keyChanged }      // connected, and another device changed the password
     private var busy: Bool { model.desk.working }
+    private var asks: Bool { (needsPassword || types) && !busy }
+    // On a Mac the window can be so low, or the letters so large, that what is above the field pushes it out of view. Then first
+    // the sign goes, and when that is not enough, the field comes right after the title and the words below it.
+    private enum Fit { case whole, noSign, fieldFirst }
+    private enum Part { case title, text, field }
+    @State private var room: CGFloat = 0                    // how high the page is above the buttons, and its parts
+    @State private var high: [Part:CGFloat] = [:]
+    private static let sign: CGFloat = 76, gap: CGFloat = 20, top: CGFloat = 28, less: (gap: CGFloat,top: CGFloat) = (14,16)
+    private var fit: Fit {
+        guard Device.now == .mac, asks, room > 0 else { return .whole }
+        let parts = [Part.title,.text,.field].reduce(0) { $0+(high[$1] ?? 0) }
+        return Self.top+Self.sign+4*Self.gap+parts <= room ? .whole : Self.less.top+3*Self.less.gap+parts <= room ? .noSign : .fieldFirst
+    }
+    private func measure(_ part: Part,less gap: CGFloat = 0,_ view: some View) -> some View { view.onGeometryChange(for:CGFloat.self) { $0.size.height-gap } action: { high[part] = $0 } }
     var body: some View {
+        let fit = fit, last = fit == .fieldFirst, gap = fit == .whole ? Self.gap : Self.less.gap
+        let words = measure(.text,Text(text).font(.title3).foregroundStyle(Theme.soft))
         ScrollView {
-            VStack(spacing:20) {
-                Image(systemName:symbol).font(.system(size:60,weight:.medium)).foregroundStyle(Theme.accent).frame(height:76).accessibilityHidden(true)
-                Text(title).font(.title.bold()).accessibilityAddTraits(.isHeader)
-                Text(text).font(.title3).foregroundStyle(Theme.soft)
+            VStack(spacing:gap) {
+                if fit == .whole { Image(systemName:symbol).font(.system(size:60,weight:.medium)).foregroundStyle(Theme.accent).frame(height:Self.sign).accessibilityHidden(true) }
+                // Measured as it is in its usual size, or the page would go back and forth between the two.
+                Text(title).font(last ? .title2.bold() : .title.bold()).accessibilityAddTraits(.isHeader).frame(maxWidth:.infinity)
+                    .background { measure(.title,Text(title).font(.title.bold()).fixedSize(horizontal:false,vertical:true)).hidden() }
+                if !last { words }
                 if waits || busy { ProgressView().controlSize(.large).accessibilityLabel("Working") }
-                if needsPassword || types, !busy {
-                    PasswordField(text:$typed) { use(typed) }
-                    BigPasteButton([.plainText]) { copied in Task { if let text = try? await Incoming.text(copied) { typed = text; use(text) } } }
+                if asks {
+                    measure(.field,less:gap,VStack(spacing:gap) {
+                        PasswordField(text:$typed) { use(typed) }
+                        BigPasteButton([.plainText]) { copied in Task { if let text = try? await Incoming.text(copied) { typed = text; use(text) } } }
+                    })
                 }
                 if let problem = model.desk.problem { ProblemLabel(problem) }
+                if last { words }
                 if mayType, !busy { QuietChoice(title:another ? "Use the Key from iCloud Keychain" : "Type Another Recovery Key") { (another,typed) = (!another,"") } }
-                if mayStartOver { QuietChoice(lead:"Lost your Recovery Key?",title:"Start Over in iCloud",question:.startOver) }
+                if mayStartOver { QuietChoice(lead:"Lost your Recovery Key?",title:"Start Over in iCloud",question:filesAway ? .startOverWithout : .startOver) }
             }
             .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
-            .page()
+            .page(top:fit == .whole ? Self.top : Self.less.top)
         }
+        .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { room = $0 }
         .paper()
         .safeAreaInset(edge:.bottom,spacing:0) { if model.desk.question == nil { BottomBar { buttons } } }
         .cloudQuestion(when:true)
@@ -184,6 +219,7 @@ private struct ConnectPage: View {
         if model.desk.halfAside { return finding != .off }      // to finish it, whatever is left at the top
         switch finding { case .needsPassword(let n), .asksPassword(let n), .missing(let n): return n > 0; case .unproven: return true; default: return false }
     }
+    private var filesAway: Bool { if case .missing = finding { return true }; return false }
     private var waits: Bool { switch finding { case .looking, .downloading: return true; default: return false } }
     private var symbol: String {
         switch finding { case .off: return "icloud.slash"; case .looking, .nothing: return "icloud"; case .downloading: return "icloud.and.arrow.down"; case .ready: return "checkmark.icloud"; case .needsPassword, .asksPassword, .unproven, .missing: return "key.icloud" }
@@ -504,7 +540,8 @@ private struct CopiesPage: View {
             .fixedSize(horizontal:false,vertical:true).page()
         }
         .paper()
-        .safeAreaInset(edge:.bottom,spacing:0) { BottomBar { if open != nil { BigButton("Back",kind:.plain) { open = nil }.padKey(.cancelAction) }; BigButton("Done",busy:model.desk.working) { model.desk.page = nil }.padKey(.cancelAction,when:open == nil) } }
+        .safeAreaInset(edge:.bottom,spacing:0) { if model.desk.question == nil { BottomBar { if open != nil { BigButton("Back",kind:.plain) { open = nil }.padKey(.cancelAction) }; BigButton("Done",busy:model.desk.working) { model.desk.page = nil }.padKey(.cancelAction,when:open == nil) } } }
+        .cloudQuestion(when:true)
     }
     private func list(_ rows: [(id: String,title: String,detail: String?)],_ action: @escaping (String) -> Void) -> some View {
         VStack(spacing:0) { ForEach(rows,id:\.id) { row in if row.id != rows.first?.id { Hairline().padding(.leading,16) }; CloudLine(title:row.title,detail:row.detail) { action(row.id) } } }.slab()
