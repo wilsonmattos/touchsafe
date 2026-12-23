@@ -44,8 +44,14 @@ struct Sight: Sendable {
     var photos: Set<UUID> = []
     var waited = false                  // what iCloud names and does not bring had all the time that it gets, see CloudBox.overdue
 
+    // The devices whose files could still say something: those that are on their way, and all others when none of them could be
+    // read. Then what is here can be older than what iCloud is about to bring.
+    func awaited(_ mine: Set<UUID>) -> [UUID] {
+        let others = devices.keys.filter { !mine.contains($0) }, silent = !others.contains { said($0) != nil }
+        return devices.filter { device,file in if case .waiting = file { true } else { silent && !mine.contains(device) } }.map(\.key)
+    }
     // Whether nothing that is still on its way could change something here
-    var isHere: Bool { waited || complete && !devices.values.contains { if case .waiting = $0 { true } else { false } } }
+    func isHere(_ mine: Set<UUID>) -> Bool { waited || complete && awaited(mine).isEmpty }
     var news: [News] { devices.values.compactMap { if case .read(let news) = $0 { news } else { nil } } }
     var readAll: Bool { complete && news.count == devices.count }
     // Whether every file was read or has no say. Enough to send a picture again, and not to erase one: that device did not answer.
@@ -78,7 +84,8 @@ extension VaultBody {
         guard belongs(to:sight.account) else { return self }
         // A copy gives way to a file that is still on its way too, see Change.copies.
         let met = combined(with:sight.news.map(\.body),now:now)
-        return (sight.isHere ? met.settledIn : met).sharingCombined(with:sight.news,now:now)
+        // Nor while its own file could not be written yet, see mayWrite.
+        return (sight.isHere(mine) && (sight.complete || sight.devices[device] != nil) ? met.settledIn : met).sharingCombined(with:sight.news,now:now)
     }
 
     // This device's file
@@ -99,7 +106,7 @@ extension VaultBody {
     // could have to give way to: once it was sent it is a change like any other.
     func mayWrite(_ sight: Sight,_ remembered: KeychainNote?) -> Bool {
         guard belongs(to:sight.account), !needsNewName(sight,remembered) else { return false }
-        guard sight.isHere || !hasCopies else { return false }
+        guard sight.isHere(mine) || !hasCopies else { return false }
         switch sight.devices[device] {
         case nil: return sight.complete
         case .read(let news): return knows(news)

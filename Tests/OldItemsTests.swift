@@ -419,6 +419,32 @@ enum OldItemsTests { @MainActor static func run() async {
         var refused = false; do { _ = try await step.value } catch { refused = !(error is PicturesAway) }; try expect(refused,"it went on although iCloud is on"); try expect(try !y.device.json().line.contains("copies"),"copies on a connected device")
     }
 
+    await test("T-812 copies give way to nothing yet while the file of no other device could be read, or while this device's own file cannot be written because the list is not complete; both end with their time") {
+        var old = try device().saving(demoCard("Birch"),adding:[],now:1).saving(demoCard("Trashed"),adding:[],now:1); old = try old.deleting(item(old,"Trashed"),now:1)
+        var kept = device().gaining(old,here:[],now:2).body; kept.own.account = Data("home".utf8); try expect(kept.hasCopies,"no copies, so this proves nothing")
+        var sight = Sight(account:Data("home".utf8),complete:true); sight.devices[UUID()] = .broken
+        try expect(kept.combined(with:sight,now:3).hasCopies && !kept.mayWrite(sight,nil),"settled beside a file that could not be read")
+        sight.waited = true; try expect(!kept.combined(with:sight,now:3).hasCopies && kept.mayWrite(sight,nil),"its time is up, and it still waits")
+        sight = Sight(account:Data("home".utf8),complete:false); sight.waited = true; try expect(kept.combined(with:sight,now:3).hasCopies && !kept.mayWrite(sight,nil),"settled on a list that is not complete although its file cannot be written")
+        sight.complete = true; try expect(!kept.combined(with:sight,now:3).hasCopies && kept.mayWrite(sight,nil),"it still waits once the list is there")
+        // In a visit: A's file is damaged, and that never changes.
+        let (sky,a,_,k1) = try await left(k0) { _,b in _ = try await b.visit.save(demoCard("Trashed"),adding:[]); let thing = await b.visit.items().first { $0.title == "Trashed" }!; _ = try await b.visit.change(.delete(thing)) }
+        let clock = Steps(), x = try Gear(sky,patience:10,clock:{ clock.next() }); try await x.open(); _ = try await x.visit.oldItems(offered(x,k0.password),without:false,while:StepPass()); _ = try await x.visit.connect(k1)
+        for name in try files(sky).keys where CloudName.device(in:name) != nil { let place = sky.url.appendingPathComponent(name); try damaged(try Data(contentsOf:place)).write(to:place) }; _ = a
+        try await listed(); let from = clock.now; await x.sync(); try expect(try files(sky)[x.name] == nil,"it did not wait")
+        for _ in 0..<200 where try files(sky)[x.name] == nil { if await x.visit.cloudHasNews() { await x.sync() }; try await Task.sleep(for:.milliseconds(1)) }
+        try expect(try files(sky)[x.name] != nil && clock.now-from > 100,"silent for good, after \(Int(clock.now-from)) s")
+    }
+
+    await test("T-816 a damaged picture here gives way to a good one that iCloud brings later: that begins a visit by itself, and a damaged one there begins none again and again") {
+        let sky = try Sky(), a = try Gear(sky); try await a.open(); _ = try await a.visit.connect(k0); let id = try await a.visit.save(demoCard("Alder"),adding:[demoPhoto("alder")])[0].photos[0].id; await settle([a],2)
+        let place = sky.url.appendingPathComponent(CloudName.photo(id)), good = try Data(contentsOf:place), here = a.device.folder.photo(id); try damaged(good).write(to:here); try damaged(good).write(to:place); try await listed()
+        var body = try a.device.saved(); body.own.damaged = [id]; try a.device.put(body.json); try await a.open(); await settle([a],2)
+        try expect(try a.device.saved().own.damaged == [id],"it is not noted, so this proves nothing"); for _ in 0..<3 { let news = await a.visit.cloudHasNews(); try expect(!news,"it never rests") }
+        try await Task.sleep(for:.milliseconds(20)); try good.write(to:place); try await listed(); let news = await a.visit.cloudHasNews(); try expect(news,"a good one came, and nothing happens"); await a.sync()
+        try expect(try Data(contentsOf:here) == good && a.device.saved().own.damaged.isEmpty,"the good one did not take its place"); let rests = await a.visit.cloudHasNews(); try expect(!rests,"it never rests after that")
+    }
+
     await test("T-825 a picture that was only late when its item came back from a daily backup, long after the item was deleted, follows by itself") {
         let (sky,a,item,copy,ids,_) = try await backedUp(2); a.device.now += 40*86_400; await a.sync(); a.device.now += 86_400; await a.sync(); try expect(try a.device.saved().held.isEmpty,"its days are not over, so this proves nothing")
         for id in ids { a.device.folder.erase(id) }; sky.late = [CloudName.photo(ids[0])]; try await listed()

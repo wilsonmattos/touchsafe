@@ -353,7 +353,7 @@ final class CloudBox: CloudService, @unchecked Sendable {
         let tops = shelf.names.filter { CloudName.device(in:$0) != nil }.sorted(), shared = keys.load()
         let salts = tops.reduce(into:[String:Data]()) { $0[$1] = salt(folder,$1) }
         let past = past(folder,Set(salts.values),shared)
-        var good: [CloudKeys.Shared] = [], bad = past.aside.union(past.noted), unsure: Set<Data> = [], lost = false
+        var good: [CloudKeys.Shared] = [], bad = past.aside.union(past.noted), unsure: Set<Data> = [], lost = false, touched: (CloudKeys.Shared) -> Bool = { _ in true }
         for each in shared {
             switch replaced(each.salt,each.password,folder,past,key:{ try CloudFile.derive(each.password,salt:each.salt) }) {
             case .certain, .inferred: bad.insert(each.salt); continue
@@ -372,20 +372,22 @@ final class CloudBox: CloudService, @unchecked Sendable {
             let after = (led ? chain(own) : []).union(leads).subtracting([own])
             lost = isBehind(own,past) || !after.isEmpty
             if !isBehind(own,past) {
-                // When the notes break off at a key that is not here, a newer one of iCloud Keychain can be the last of them.
+                // When the notes break off at a key that is not here, a newer one of iCloud Keychain can be the last of them. So can one
+                // that looks older, because clocks differ: that one counts when it is typed.
                 let open = after.contains { unread($0,past) }
                 let counts: (Data) -> Bool = after.isEmpty ? { CloudFile.isOlder($0,than:own) } : { after.contains($0) || open && CloudFile.isOlder(own,than:$0) }
                 let some = files.filter { counts(salts[$0]!) }
                 // None of those: this device missed more than one change, or no file with its own key is left. The person
                 // types what the other devices use.
                 if !some.isEmpty || after.isEmpty && salts.values.contains(own) { files = some }
-                good.removeAll { !counts($0.salt) }
+                touched = { counts($0.salt) }
+                if !open { good.removeAll { !counts($0.salt) } }
             }
         }
         func answer(_ key: KeyChoice) -> Choice { Choice(key:key,files:files,all:tops.count,good:good,past:past,late:past.late.count+unsure.count,lost:lost) }
         // A key whose own note never comes is never taken, and holds up another one that a file proves only for a while.
         if !past.late.isEmpty || !unsure.isEmpty && looked < longest { return answer(.wait) }
-        for each in good {
+        for each in good where touched(each) {
             let its = files.filter { salts[$0] == each.salt }
             if !its.isEmpty, opens(folder,its,each.password) { return answer(.take(each)) }
         }
@@ -484,8 +486,9 @@ final class CloudBox: CloudService, @unchecked Sendable {
         if waiting > 0, looked < longest { throw Problem(CloudWords.downloading) }
         // Before the file that would prove it, only a key that iCloud Keychain has and that was not replaced is safe, on the person's
         // word. A file that is listed and did not come in all that time says no more than none, nor does one with a key that was
-        // changed and that iCloud Keychain does not have.
-        if found.files.allSatisfy({ salt(folder,$0).map { unread($0,found.past) } ?? true }), let same = found.good.first(where:{ samePassword(typed,$0.password) }) {
+        // changed, whether or not this device could read the note about it.
+        func changed(_ salt: Data) -> Bool { unread(salt,found.past) || (nexts[salt] ?? heard[salt]).map { followed($0,found.past,after:salt) != .no } == true }
+        if found.files.allSatisfy({ salt(folder,$0).map(changed) ?? true }), let same = found.good.first(where:{ samePassword(typed,$0.password) }) {
             faces.typed(same.password)
             return try made(same)
         }

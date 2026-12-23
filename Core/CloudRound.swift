@@ -19,6 +19,7 @@ struct CloudMemory {
     var next: Data?                         // the salt of the Recovery Key that another device changed this one to, when it is not here
     var had: Set<Data> = []                 // the salts of the keys that this visit had. None is taken twice, whatever notes there are
     var notes: [String:CloudBox.Stamp] = [:]        // the notes about changed keys that were here at the last look
+    var hurt: [String:CloudBox.Stamp] = [:]         // what iCloud had, at the last look, of the pictures that are damaged here
     var waitsFor: Set<Data> = []            // keys of which nothing is said yet, because something that would tell can still come, and files that copies wait for
     var sentNames: Set<String> = []         // what was written last. It may still be on its way
     var leaving = false                     // Turn Off: this device's file says that iCloud is off here, see News.off
@@ -152,7 +153,7 @@ extension VaultVisit {
         // along notes, which never form a circle, or empties the run, and only a person fills it again.
         // The keys before count in full until every note of the run is sure of itself (`noted`): iCloud's newest, sent, and without
         // a double. Until then iCloud may still put another device's note in its place, see CloudBox.note(after:). And while one of
-        // them lost, because its device can still come.
+        // them lost to a key that a device here uses. One that nobody here uses holds nothing up: all files have this device's key.
         let branch = body.own.branch, made = Set(branch.dropFirst().map(\.salt)+[secret.salt])
         var noted = true, unsaid: Set<Data> = [], lost: (old: CloudSecret,next: Data)?
         for old in branch {
@@ -167,8 +168,7 @@ extension VaultVisit {
             guard still(secret) else { return }
             // That can be over as well: a Start Over set it aside, or it led to a key that this device had since.
             if what.over { continue }
-            noted = false
-            if what.used { lost = (old,named) }
+            if what.used { (lost,noted) = ((old,named),false) }
         }
         // With the new one in iCloud Keychain this device takes it, and this round seals its own files again with it. Without it the
         // person is asked, and until then this device goes on with the one it has: the device that changed it still reads that. A key
@@ -221,7 +221,7 @@ extension VaultVisit {
         var (replaced,late) = await cloud.replaced(among:all,body.own.earlierSecrets)
         // What is still a copy waits for the files that are not here, see mayWrite. Each has the same time, and then this device
         // sends its own file all the same, or one that never comes would hold it up for good.
-        let files = !body.hasCopies ? [] : sight.devices.filter { if case .waiting = $0.value { return true } else { return false } }.map { Data(CloudName.device($0.key).utf8) }+(sight.complete ? [] : [Data("the list".utf8)])
+        let files = !body.hasCopies ? [] : sight.awaited(body.mine).map { Data(CloudName.device($0).utf8) }+(sight.complete ? [] : [Data("the list".utf8)])
         memory.waitsFor = unsaid.intersection(all).union(late ? all : []).union(files)
         sight.waited = await cloud.overdue(memory.waitsFor)
         if sight.waited { (memory.waitsFor,unsaid,late) = ([],[],false) }
@@ -338,7 +338,9 @@ extension VaultVisit {
             if case .read(let news) = known.file, known.salt.map(body.own.readOnly.contains) == true { return .earlier(news) }      // over since
             return known.file
         }
-        switch await cloud.read(name) {
+        let got = await cloud.read(name)
+        guard still(secret) else { return .waiting }        // nothing is remembered for another key
+        switch got {
         case .missing, .unreadable: return .waiting
         case .data(let data,let stamp):
             let file = opened(data,secret)
@@ -394,13 +396,14 @@ extension VaultVisit {
             guard case .data(let data,let stamp) = got, let salt = CloudFile.salt(of:data),
                   let key = ([secret]+body.own.earlierSecrets).first(where:{ $0.salt == salt })?.key ?? (try? CloudFile.derive(secret.password,salt:salt)),
                   case .json(let json) = CloudFile.open(data,key:key), let copy = try? VaultBody(json) else { whole = false; memory.copies[name] = nil; continue }
-            memory.copies[name] = (stamp,copy)
-            // Another password was taken since. The copies go with it.
+            // Another password was taken since. The copies go with it. One that could not be written is not remembered, so the next
+            // round tries it again.
+            var now = stamp
             if CloudFile.salt(of:data) != secret.salt {
-                let stamp = try await cloud.write(CloudFile.seal(json,secret),to:name)
+                now = try await cloud.write(CloudFile.seal(json,secret),to:name)
                 guard still(secret) else { return false }
-                memory.copies[name]!.stamp = stamp
             }
+            memory.copies[name] = (now,copy)
         }
         for (name,clean) in body.copiesToClean(memory.copies.mapValues(\.body)) {
             let stamp = try await cloud.write(CloudFile.seal(clean.json,secret),to:name)
@@ -497,6 +500,7 @@ extension VaultVisit {
     // one sends it. It counts as unsent no more: there is nothing to send.
     private func heal(_ ids: Set<UUID>,_ cloud: CloudBox,_ secret: CloudSecret) async throws {
         guard !ids.isEmpty else { return }
+        memory.hurt.merge(await cloud.stamps(Set(ids.map(CloudName.photo)))) { $1 }
         let places = await cloud.photoPlaces()
         var good: Set<UUID> = [], bad: Set<UUID> = []
         for id in ids.sorted(by:{ $0.uuidString < $1.uuidString }) {
@@ -735,6 +739,8 @@ extension VaultVisit {
         if body.mine.isDisjoint(with:names.compactMap(CloudName.device(in:))) { return true }       // somebody deleted the data in iCloud
         let wanted = Set(body.photosToFetch(here:here).map(CloudName.photo)).intersection(shelf.names)
         if await !box.stamps(wanted).isEmpty { return true }
+        let hurt = await box.stamps(Set(body.own.damaged.intersection(here).map(CloudName.photo)))
+        if hurt.contains(where:{ $0.value != memory.hurt[$0.key] }) { return true }       // another one than at the last look: perhaps a good one
         guard !memory.leftPhotos.isEmpty else { return false }
         let left = await box.leftPhotos()
         return await !box.stamps(Set(memory.leftPhotos.subtracting(here).flatMap { left[$0] ?? [] })).isEmpty

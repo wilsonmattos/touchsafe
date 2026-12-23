@@ -18,6 +18,7 @@ private func tops(_ sky: Sky) throws -> [String] {
     try FileManager.default.contentsOfDirectory(atPath:sky.url.path).sorted { ($0.hasPrefix("TouchSafe-") ? 0 : 1,$0) < ($1.hasPrefix("TouchSafe-") ? 0 : 1,$1) }
 }
 private func deviceFiles(_ sky: Sky) throws -> [String] { try tops(sky).filter { CloudName.device(in:$0) != nil } }
+private final class Count: @unchecked Sendable { private let lock = NSLock(); private var n = 0; func next() -> Int { lock.withLock { n += 1; return n } }; var now: Int { lock.withLock { n } } }
 // Until every device that looks has the list of now. Nobody may be looking, so this only gives it time.
 private func seen(_ skies: Sky...) async throws { for _ in skies { try await Task.sleep(for:.milliseconds(60)) } }
 private func settle(_ all: [Gear],_ rounds: Int = 4) async { for _ in 0..<rounds { for each in all { await each.sync() } } }
@@ -814,7 +815,7 @@ enum ReplacedKeyTests { @MainActor static func run() async {
         try await b.open(); has = try await syncs(b,"after a new start"); try expect(has == k3.password,"it went back after a new start")
         try FileManager.default.removeItem(at:double); try await seen(sky); await settle([b,a],4); try await together([a,b],k3,["Alder","Birch"],"with the note")
     }
-    await test("T-748 a device whose change of the key lost is not asked for the key that won, and does not take it, once no device has that one: it stays with the key of all the others and sends; while a device has it, iCloud off and on with the same key does not forget the change") {
+    await test("T-748 a device whose change of the key lost is not asked for the key that won, and does not take it, once no device has that one: it stays with the key of all the others and sends, and its lost change holds nothing up; when such a device comes back one touch joins the two keys; while a device has it, iCloud off and on with the same key does not forget the change") {
         for how in ["cannot take it","could take it"] {
             // B and A changed the same key, A's note won, and A is lost. Everybody left is on B's key.
             let sky = try Sky(), chain = Chain(), late = Chain(), a = try await device(sky,chain,k0,"Alder"), b = try await device(sky,late,k0,"Birch"), c = try await device(sky,Chain(),k0,"Cedar"); await settle([a,b,c])
@@ -839,13 +840,14 @@ enum ReplacedKeyTests { @MainActor static func run() async {
             _ = try await b.visit.save(demoCard("Dogwood"),adding:[demoPhoto("dogwood")]); await settle([b,c]); try await together([b,c],mine,["Alder","Birch","Cedar","Dogwood"],how)
             let before = try files(sky); await settle([b,c],2); try expect(try files(sky) == before,"\(how): a visit that finds nothing new sends something")
         }
-        // A was only away. The note is still there, and B takes A's key by itself.
+        // A was only away, and meanwhile all files had B's key. Its key and B's are two keys in use, and one touch joins them.
         let sky = try Sky(), chain = Chain(), late = Chain(), a = try await device(sky,chain,k0,"Alder"), b = try await device(sky,late,k0,"Birch"); await settle([a,b])
         let won = try await changed(a), name = try a.name, file = try files(sky)[name]!; try FileManager.default.removeItem(at:sky.url.appendingPathComponent(name)); try await seen(sky)
         let mine = try await b.box.newKey(); try await b.visit.changeKey(mine); share(late,won); await settle([b],2)
         var has = await b.visit.backupPassword(); try expect(has == mine.password,"it took a key that no device has")
         try file.write(to:sky.url.appendingPathComponent(name)); try await seen(sky); await settle([b],2)
-        has = await b.visit.backupPassword(); try expect(has == won.password,"it does not follow the note once A is back"); await settle([a,b],3); try await together([a,b],won,["Alder","Birch"],"with A again")
+        has = await b.visit.backupPassword(); let asked = await b.visit.cloud(); try expect(has == mine.password && asked.older?.isHere == true && !asked.keyChanged,"B does not say that there are two keys: \(asked.problem ?? "nothing")")
+        _ = try await b.visit.connect(try await b.box.join(password:nil,mine.salt)); await settle([a,b],3); try await together([a,b],won,["Alder","Birch"],"with A again")
     }
     await test("T-749 a change of the Recovery Key on a device that took a key after its own changes lost: it keeps the new key while others still have theirs, at once and after a new start, whichever key is older, and in the end all are on one with nothing lost") {
         for (first,ahead) in [("A",false),("C",false),("A",true)] { for again in [false,true] {
@@ -866,14 +868,14 @@ enum ReplacedKeyTests { @MainActor static func run() async {
             sky.late = Set([k0,m].map { CloudName.keyNote($0.salt) }); try await seen(sky); b = try await started(b,sky,chain); let b3 = try await b.box.newKey(); try await b.visit.changeKey(b3); await b.sync()
             sky.late = []; try await seen(sky); await settle([b],2); has = await b.visit.backupPassword(); try expect(has == b3.password,"B left the key that the person made when the notes came")
         }
-        // B changed the key two times on its own, and took none in between. The key that won over the first one was on no device. Its
-        // device comes back, and B is alone with its key: the first change decides, and the key it takes is not saved yet.
+        // B changed the key two times on its own. The key that won over the first one was on no device, so that was settled. Its device
+        // comes back: B keeps what the person made last, one touch joins the two, and the key it takes is not saved yet.
         let sky = try Sky(), chain = Chain(), a = try await device(sky,chain,k0,"Alder"), b = try await device(sky,chain,k0,"Birch"); await settle([a,b])
         let won = try await changed(a), name = try a.name, file = try files(sky)[name]!; try FileManager.default.removeItem(at:sky.url.appendingPathComponent(name)); try await seen(sky)
         try await b.visit.changeKey(try await b.box.newKey()); await settle([b],2); let b3 = try await changed(b); try await b.visit.notePasswordSaved()
         try file.write(to:sky.url.appendingPathComponent(name)); try await seen(sky); await settle([b],2)
-        let has = await b.visit.backupPassword(), status = await b.visit.cloud(); try expect(has == won.password,"B does not follow the change that came first\(has == b3.password ? "" : ": another key")")
-        try expect(!status.passwordSaved,"the page says that the key it took is saved"); await settle([a,b],3); try await together([a,b],won,["Alder","Birch"],"with the device that came back")
+        let has = await b.visit.backupPassword(), asked = await b.visit.cloud(); try expect(has == b3.password && asked.older?.isHere == true && asked.passwordSaved,"B left the key that the person made last, or says nothing: \(asked.problem ?? "nothing")")
+        _ = try await b.visit.connect(try await b.box.join(password:nil,b3.salt)); let status = await b.visit.cloud(); try expect(!status.passwordSaved,"the page says that the key it took is saved"); await settle([a,b],3); try await together([a,b],won,["Alder","Birch"],"with the device that came back")
     }
     await test("T-750 a device whose change lost never takes a key that was replaced since, and is never told that it is the newer one, while the note that says so is away after a new start; once the time for that note is up the key counts as one made apart, and no touch connects with it while the note is only listed") {
         for steps in ["through K1","in one step"] { for away in ["on its way","nowhere"] {
@@ -1299,6 +1301,47 @@ enum ReplacedKeyTests { @MainActor static func run() async {
         _ = try await changed(a); await settle([b],3); await b.box.leave(); chain.all.removeAll { $0.salt == k2.salt }
         var json = try b.device.json(); json[["own","earlierSecrets"]] = .list([zero,one]); json[["own","changedFrom"]] = .list([.data(k1.salt)]); json[["own","readOnly"]] = nil; try b.device.put(json); b = try await started(b,sky,chain)
         let b3 = try await b.box.newKey(); try await b.visit.changeKey(b3); await settle([b],3); let status = await b.visit.cloud(), has = await b.visit.backupPassword(); try expect(has == b3.password && !status.keyChanged,"asked for a key from before: \(status.keyChanged)")
+    }
+    await test("T-810 the newest key, typed and in iCloud Keychain, connects while its only file never comes, also when an old one was typed before it and its note is known since") {
+        for connected in [false,true] {
+            let sky = try Sky(), a = try await device(sky,Chain(),k0,"Alder"), b = try await device(sky,Chain(),k0,"Birch"), c = try await device(sky,Chain(),k0,"Cedar"); await settle([a,b,c]); let k1 = try await changed(a); var last = k1
+            if connected { _ = try await c.visit.connect(try await c.box.join(password:k1.password,k0.salt)); await settle([c],2); last = try await changed(a) }
+            sky.late = [try a.name]; try await seen(sky); let ring = Chain(); if connected { share(ring,k0) }; share(ring,last); let new = try Gear(sky,ring), own = connected ? k0.salt : nil
+            for old in connected ? [k1,k0] : [k0] { let said = await typed(new,old.password,own); try expect(said != "connected","connected \(connected): an older one connects") }
+            for n in 0..<2 { let said = await typed(new,last.password,own); try expect(said == "connected","connected \(connected), time \(n): \(said)") }
+        }
+    }
+    await test("T-811 a change that lost to a key that no device here uses holds nothing up: once all files have this device's key the keys before only read, also after a later change") {
+        let sky = try Sky(), other = try Sky(), chain = Chain(), a = try await device(sky,chain,k0,"Alder"), b = try await device(sky,Chain(),k0,"Birch"); var d = try await device(sky,chain,k0,"Cedar"); await settle([a,b,d])
+        for (name,data) in try files(sky) { let to = other.url.appendingPathComponent(name); try FileManager.default.createDirectory(at:to.deletingLastPathComponent(),withIntermediateDirectories:true); try data.write(to:to) }
+        let place = sky.url.appendingPathComponent(try d.name); try FileManager.default.removeItem(at:place); d = try await started(d,other,Chain()); _ = try await d.visit.change(.delete(await d.visit.items().first { $0.title == "Birch" }!)); await settle([d],2)
+        // A changed the key first and is gone. B's change lost, and B goes on alone.
+        _ = try await changed(a); try FileManager.default.removeItem(at:sky.url.appendingPathComponent(try a.name)); try await seen(sky); _ = try await changed(b); await settle([b],2)
+        try expect(try b.device.saved().own.counting.isEmpty,"K0 counts for good"); _ = try await changed(b); await settle([b],2); try expect(try b.device.saved().own.counting.isEmpty,"after a later change the keys before count for good")
+        try files(other)[place.lastPathComponent]!.write(to:place); try await seen(sky); await settle([b],2); let list = await titles(b); try expect(list.contains("Birch"),"a file with K0 deleted Birch: \(list)")
+    }
+    await test("T-814 a key that comes while a visit reads the files of the devices leaves nothing behind that was read with the one before") {
+        let sky = try Sky(), chain = Chain(), a = try await device(sky,chain,k0,"Alder"), b = try await device(sky,Chain(),k0,"Birch"); await settle([a,b]); let k1 = try await changed(a), name = try a.name; await b.sync(); var hits = 0
+        // The person connects at each of the moments when a visit looks at A's file.
+        for n in 1...40 {
+            await b.visit.finish(); try await b.visit.disconnect(); _ = try await b.visit.connect(k0); let visit = b.visit!, count = Count()
+            sky.reads = { each in if each == name, count.next() == n { Task { _ = try? await visit.connect(k1) }; usleep(30_000) } }
+            await b.sync(); sky.reads = nil; if count.now < n { break }; hits += 1
+            let status = await b.visit.cloud(), has = await b.visit.backupPassword(); try expect(has == k1.password && status.problem != CloudWords.stranger && status.problem != CloudWords.stillOld,"moment \(n): \(status.problem ?? "nothing")")
+        }
+        try expect(hits > 3,"only \(hits) moments, so this proves little")
+    }
+    await test("T-815 a daily backup that could not be sealed with the new key is tried again in the next round") {
+        let sky = try Sky(), chain = Chain(), a = try await device(sky,chain,k0,"Alder"); await settle([a]); let k1 = try await a.box.newKey(); try await a.visit.changeKey(k1)
+        sky.writesLeft = 1; await a.sync(); sky.writesLeft = nil                 // the note goes, and the backup does not
+        let before = try files(sky).filter { CloudName.copy(in:$0.key) != nil && CloudFile.salt(of:$0.value) == k0.salt }; try expect(!before.isEmpty,"it was written, so this proves nothing"); await settle([a],3)
+        let left = try files(sky).filter { CloudName.copy(in:$0.key) != nil && CloudFile.salt(of:$0.value) != k1.salt }; try expect(left.isEmpty,"\(left.count) backups still have the key before")
+    }
+    await test("T-817 a key further along the notes is not refused because the clock of the device that made it was slow") {
+        defer { CloudFile.clock = { Date() } }
+        let sky = try Sky(), a = try await device(sky,Chain(),k0,"Alder"), b = try await device(sky,Chain(),k0,"Birch"), c = try await device(sky,Chain(),k0,"Cedar"); await settle([a,b,c]); let k1 = try await changed(a); _ = b
+        _ = try await c.visit.connect(try await c.box.join(password:k1.password,k0.salt)); await settle([c],2); CloudFile.clock = { Date().addingTimeInterval(-400*86_400) }; let k2 = try await changed(a); try expect(CloudFile.isOlder(k2.salt,than:k0.salt),"its clock is not slow")
+        sky.late = [try a.name]; try await seen(sky); let ring = Chain(); share(ring,k0,k2); let said = await typed(try Gear(sky,ring),k2.password,k0.salt); try expect(said == "connected","the newest key is refused: \(said)")
     }
     await test("T-740 a picture that lies in two folders of a Start Over comes from the one that iCloud brings") {
         let sky = try Sky(), chain = Chain(), a = try await device(sky,chain,k0,"Alder"), picture = try files(sky).keys.first { CloudName.photo(in:$0) != nil }!, id = CloudName.photo(in:picture)!, data = try files(sky)[picture]!; _ = a
