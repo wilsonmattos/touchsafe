@@ -86,6 +86,7 @@ enum CloudWords {
     static let stranger = "A file of another device does not open with your Recovery Key, or it is damaged. Nothing is erased until that is solved."
     static let newer = "Another device uses a newer version of TouchSafe. Update the app on this \(Device.name)."
     static let waits = "iCloud is still downloading this device's own file. Your changes are saved here and are sent after that."
+    static var waitsLong: String { waits+lasts }
     static var gathering: String { "iCloud is still bringing the files of your other devices. Your changes are saved here and are sent after that."+lasts }
     // While a file of a Start Over that this device needs is not here yet
     static var asideWaits: String { "iCloud is still downloading files that were set aside when TouchSafe was started over. Your changes are saved here and are sent after that."+lasts }
@@ -106,6 +107,7 @@ enum CloudWords {
     // Delete the iCloud Copy, see CloudRound.eraseCloud
     static let stillUsed = "Another device still uses iCloud. Turn iCloud off there first, or remove it in Settings, under Devices. Nothing was erased."
     static let notHereYet = "Some pictures and files of your items have not arrived on this device yet. Nothing was erased."
+    static let ownAway = "iCloud has a file of this device that has not arrived here yet, and it may hold items that are nowhere else. Nothing was erased."
     static let anotherAccount = "This iCloud belongs to another Apple Account. Nothing was erased."
     static var unreachable: String { "iCloud could not be reached. Nothing in iCloud was erased yet, and iCloud is off on this \(Device.name). Try Delete the Rest when this \(Device.name) is online." }
 }

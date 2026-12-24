@@ -9,6 +9,8 @@ struct ListView: View {
     private static let groups = Kind.listGroups
     // Items of a kind that only a newer TouchSafe knows come last, in a group of their own.
     static let newerGroup = "Needs an Update"
+    // Between the row at the top and what begins under it. Rows fade out within it, so at the top of the list no edge shows.
+    private static let underRow: CGFloat = 12
     private func items(_ kinds: [Kind]) -> [Item] {
         finder.find(model.items.filter { kinds.contains($0.kind) && !$0.newer })
     }
@@ -30,9 +32,6 @@ struct ListView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment:.leading,spacing:0) {
-                Text("TouchSafe").font(.largeTitle.bold()).foregroundStyle(Theme.ink)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.top,4).padding(.bottom,10)
                 if model.isOpen && model.items.isEmpty { empty } else { search }
                 if model.isOpen, !model.items.isEmpty, !model.items.contains(where:{ finder.finds($0) }) { Text("Nothing found").font(.title3).foregroundStyle(Theme.soft).padding(.leading,16).padding(.top,24) }
                 ForEach(entries) { entry in
@@ -51,20 +50,29 @@ struct ListView: View {
                 }
                 if finder.isEmpty { CloudNote(); TrashRow() }
             }
-            .padding(.horizontal,Metrics.gap).padding(.bottom,Metrics.gap)
+            .padding(.horizontal,Metrics.gap).padding(.top,Self.underRow).padding(.bottom,Metrics.gap)
         }
         .scrollDismissesKeyboard(.immediately)
         .paper()
         .safeAreaInset(edge:.bottom,spacing:0) { PutBackOffer() }
-        .safeAreaInset(edge:.top,spacing:0) {
-            HStack {
-                let solid = model.items.contains { $0.front != nil }
-                TopButton("Settings",symbol:"gearshape",solid:solid) { model.settings = true }
-                Spacer()
-                TopButton("Add",symbol:"plus",solid:solid) { model.add(nil) }
-            }
-            .padding(.horizontal,Metrics.gap).padding(.vertical,4)
+        .safeAreaInset(edge:.top,spacing:0) { top }
+    }
+    // The name is in the row of the two buttons, so the list begins higher up. The ground under them is solid:
+    // no row is read through the name.
+    private var top: some View {
+        TitleRow {
+            let solid = model.items.contains { $0.front != nil }
+            TopButton("Settings",symbol:"gearshape",solid:solid) { model.settings = true }
+            // No larger than the title bars of iOS grow. To VoiceOver it is as high as the buttons: by the height of its
+            // letters alone it would be read after both of them.
+            Text("TouchSafe").font(.title2.bold()).foregroundStyle(Theme.ink).lineLimit(1).minimumScaleFactor(0.7)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(minHeight:Metrics.target).contentShape(.accessibility,Rectangle())
+                .accessibilityAddTraits(.isHeader)
+            TopButton("Add",symbol:"plus",solid:solid) { model.add(nil) }
         }
+        .padding(.horizontal,Metrics.gap).padding(.vertical,4)
+        .background { Theme.paper.ignoresSafeArea() }
+        .fade(Theme.paper,below:true,height:Self.underRow)
     }
     // The field, and under it the words that were finished with a comma or Return. One touch on the cross empties both.
     private var search: some View {
@@ -110,6 +118,20 @@ struct ListView: View {
         if files > 0 { words.append(files == 1 ? "1 file" : "\(files) files") }
         if item.question != nil { words.append("changed on two devices, choose what to keep") }
         return words.joined(separator:", ")
+    }
+}
+
+// The first and the last at the edges, and between them the second exactly in the middle of the row, however
+// wide the other two are. It gets only the room that is left between them, so it never touches one.
+private struct TitleRow: Layout {
+    func sizeThatFits(proposal: ProposedViewSize,subviews: Subviews,cache: inout ()) -> CGSize {
+        CGSize(width:proposal.replacingUnspecifiedDimensions().width,height:subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0)
+    }
+    func placeSubviews(in bounds: CGRect,proposal: ProposedViewSize,subviews: Subviews,cache: inout ()) {
+        let side = max(subviews[0].sizeThatFits(.unspecified).width,subviews[2].sizeThatFits(.unspecified).width)
+        subviews[0].place(at:CGPoint(x:bounds.minX,y:bounds.midY),anchor:.leading,proposal:.unspecified)
+        subviews[1].place(at:CGPoint(x:bounds.midX,y:bounds.midY),anchor:.center,proposal:ProposedViewSize(width:max(0,bounds.width-2*(side+8)),height:bounds.height))
+        subviews[2].place(at:CGPoint(x:bounds.maxX,y:bounds.midY),anchor:.trailing,proposal:.unspecified)
     }
 }
 

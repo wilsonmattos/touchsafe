@@ -44,7 +44,7 @@ struct CloudSettings: View {
     private func state(_ status: CloudStatus) -> String { status.otherAccount || status.leftBehind || status.foreign ? "iCloud is waiting for you" : status.unsent ? "Not sent to iCloud yet" : status.problem == nil ? "iCloud is on" : "iCloud needs a moment" }
     private func received(_ status: CloudStatus) -> String {
         guard let date = status.received else { return "Nothing has arrived from another device yet." }
-        return "Last change from another device: \(date.formatted(date:.abbreviated,time:.shortened))"
+        return "This \(Device.name) last received a change from another device: \(date.formatted(date:.abbreviated,time:.shortened))"
     }
     @ViewBuilder private func line(_ title: String,_ detail: String?,_ action: @escaping () -> Void) -> some View {
         Hairline().padding(.leading,16)

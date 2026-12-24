@@ -53,8 +53,8 @@ final class Pad: Hands {
         }
     }
     func testPadCover() throws {
-        open(); wait(row("Harbor Bank"),"the list"); sleep(1); let list = try read(); XCTAssert(list.contains("Northwind") && list.contains("Juniper"),"the reader sees nothing")
+        open(); wait(row("Harbor Bank"),"the list"); sleep(1); let list = try read(); XCTAssert(list.contains("Northwind") && list.contains("Juniper") && list.contains("Searchyouritems"),"the reader sees nothing: \(list)")
         switcher(); keep("switcher"); let seen = try read()
-        XCTAssert(seen.contains("TouchSafe"),"the app is not in the picture: \(seen)"); XCTAssertFalse(seen.contains("Northwind") || seen.contains("Juniper") || seen.contains("Searchcards"),"the app switcher shows the list: \(seen)")      // Harbor Bank may lie in a window of another app, after a test that shares it
+        XCTAssert(seen.contains("TouchSafe"),"the app is not in the picture: \(seen)"); XCTAssertFalse(seen.contains("Northwind") || seen.contains("Juniper") || seen.contains("Searchyouritems"),"the app switcher shows the list: \(seen)")      // Harbor Bank may lie in a window of another app, after a test that shares it
     }
 }
