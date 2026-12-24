@@ -147,7 +147,7 @@ extension Hands {
         let words = app.staticTexts["This screen is being recorded or shown elsewhere"]
         // Words in view on each screen. On the iPad the version line of the settings sheet lies below Done, out of view.
         let screens: [(scenario: String,screen: String,more: [String],there: String,secrets: [String])] = [
-            ("full","list",[],"Settings",["Harbor","4821","Searchcards"]),("full","shown",[],"Number",["Harbor","4539","407","4821"]),("full","photo",[],"Close",["Harbor","4539"]),
+            ("full","list",[],"Settings",["Harbor","4821","Searchyouritems"]),("full","shown",[],"Number",["Harbor","4539","407","4821"]),("full","photo",[],"Close",["Harbor","4539"]),
             ("full","filled",["-quiet","YES"],"Save",["Northwind","03/29","Details"]),("full","edit",[],"Save",["Harbor","Details"]),("full","cut",[],"Use Picture",["Harbor","4539"]),("full","settings",[],"Done",["Version","Backup","Export"]),
             ("full","word",["-toldSharing","NO"],"Share",["leavesTouchSafe","Thepicture"]),("empty","scan",["-camera","YES","-quiet","YES","-scene","same"],"Use This",["Harbor","4539","Frontofthecard"]),("empty","check",[],"Yes, Save",["40000566","09/29","Isthisright"])]
         for one in screens {

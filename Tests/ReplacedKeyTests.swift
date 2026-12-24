@@ -90,6 +90,39 @@ private func apart(_ sky: Sky,_ title: String? = nil) async throws -> Gear {
     return gear
 }
 private func titles(_ gear: Gear) async -> [String] { await gear.visit.items().map(\.title).sorted() }
+// B turned iCloud off, on again with the same key, and edited Alder. A and C have B's file from before that, which says off.
+private struct Back {
+    let sky: Sky, a: Gear, b: Gear, c: Gear, ring: Chain       // B's iCloud Keychain is its own
+    let name: String, old: Data, newer: Data
+    static func make(_ key: CloudSecret) async throws -> Back {
+        let sky = try Sky(), chain = Chain(), ring = Chain(), a = try await device(sky,chain,key,"Alder"), b = try await device(sky,ring,key,"Birch"), c = try await device(sky,chain,key,"Cedar"); await settle([a,b,c])
+        try await b.visit.disconnect(); await settle([a,c],2); let name = try b.name, place = sky.url.appendingPathComponent(name), old = try Data(contentsOf:place), date = try FileManager.default.attributesOfItem(atPath:place.path)[.modificationDate]!
+        _ = try await b.visit.connect(key); var alder = await b.visit.items().first { $0.title == "Alder" }!; alder.fields[.notes] = "words of B"; _ = try await b.visit.save(alder,adding:[]); await b.sync()
+        let newer = try Data(contentsOf:place), same = try b.name; try expect(same == name && newer != old && CloudFile.salt(of:newer) == key.salt,"B sent no newer file, so this proves nothing")
+        try old.write(to:place); try FileManager.default.setAttributes([.modificationDate:date],ofItemAtPath:place.path); try await seen(sky)
+        return Back(sky:sky,a:a,b:b,c:c,ring:ring,name:name,old:old,newer:newer)
+    }
+    func arrives() throws { try newer.write(to:sky.url.appendingPathComponent(name)) }
+    func goesBack() throws { try old.write(to:sky.url.appendingPathComponent(name)) }
+    func edited(_ gear: Gear) async -> Bool { await gear.visit.items().first { $0.title == "Alder" }?.fields[.notes] == "words of B" }
+    func isSettled(_ gear: Gear) throws -> Bool { let own = try gear.device.saved().own; return own.counting.isEmpty && own.changedFrom.isEmpty }
+}
+private func jot(_ gear: Gear,_ title: String,_ words: String) async throws { var item = await gear.visit.items().first { $0.title == title }!; item.fields[.notes] = words; _ = try await gear.visit.save(item,adding:[]) }
+// B was restored from a backup: its vault and its file in iCloud are from before Dogwood and an edit of Birch. iCloud has the newer
+// file, and nobody has read that one. `forgets`: its Keychain was not restored, so B takes a new name.
+private struct Restored {
+    let sky: Sky, a: Gear, b: Gear, name: String, old: Data, newer: Data
+    static func make(_ key: CloudSecret,forgets: Bool = false,clock: (@Sendable () -> TimeInterval)? = nil) async throws -> Restored {
+        let sky = try Sky(), chain = Chain(), a = try await device(sky,chain,key,"Alder"), b = try await device(sky,chain,key,"Birch"); await settle([a,b])
+        let name = try b.name, place = sky.url.appendingPathComponent(name), old = try Data(contentsOf:place), date = try FileManager.default.attributesOfItem(atPath:place.path)[.modificationDate]!, (vault,note) = (try b.device.json(),b.device.note)
+        _ = try await b.visit.save(demoCard("Dogwood"),adding:[demoPhoto("dogwood")]); try await jot(b,"Birch","before the restore"); await b.sync(); let newer = try Data(contentsOf:place); try expect(newer != old,"B sent nothing, so this proves nothing"); await b.box.leave()
+        try b.device.put(vault); if !forgets { b.device.note = note }; try old.write(to:place); try FileManager.default.setAttributes([.modificationDate:date],ofItemAtPath:place.path); try await seen(sky)
+        let again = try Gear(sky,chain,patience:10,before:b,clock:clock); try await again.open(); let list = await titles(again); try expect(list == ["Alder","Birch"],"not restored: \(list)")
+        return Restored(sky:sky,a:a,b:again,name:name,old:old,newer:newer)
+    }
+    var place: URL { sky.url.appendingPathComponent(name) }
+    func arrives() throws { try newer.write(to:place) }
+}
 
 enum ReplacedKeyTests { @MainActor static func run() async {
     let k0 = try! CloudFile.new()
@@ -1272,7 +1305,7 @@ enum ReplacedKeyTests { @MainActor static func run() async {
         let sky = try Sky(), m = try CloudFile.new(); try await Task.sleep(for:.milliseconds(5)); let k1 = try CloudFile.new(), ring = Chain(), a = try await device(sky,Chain(),m,"Alder"), b = try await device(sky,ring,m,"Birch"); await settle([a,b])
         _ = try await a.visit.connect(k1); await a.sync(); _ = try await a.visit.connect(m); _ = try await b.visit.connect(k1); await settle([a,b],2)
         let note = sky.url.appendingPathComponent(CloudName.keyNote(m.salt)); try FileManager.default.createDirectory(at:note.deletingLastPathComponent(),withIntermediateDirectories:true); try CloudFile.seal(.object(["next":.data(try CloudFile.new().salt)]),m).write(to:note); ring.all.removeAll { $0.salt == m.salt }; try await seen(sky); await settle([a,b],2)
-        let (one,two) = (await a.visit.cloud(),await b.visit.cloud()); try expect(one.problem == CloudWords.split && two.older != nil,"A says \(one.problem ?? "nothing"), B \(two.problem ?? "nothing")")
+        let (one,two) = (await a.visit.cloud(),await b.visit.cloud()); try expect(one.keyChanged && one.older != nil && two.older != nil,"A says \(one.problem ?? "nothing"), B \(two.problem ?? "nothing")")
     }
     await test("T-807 with the waits of the app, two devices whose note never comes say that there are two keys once two minutes of looking are over: a visit begins for that by itself, and a lock in between does not begin the wait anew") {
         for locks in [false,true] {
@@ -1342,6 +1375,196 @@ enum ReplacedKeyTests { @MainActor static func run() async {
         let sky = try Sky(), a = try await device(sky,Chain(),k0,"Alder"), b = try await device(sky,Chain(),k0,"Birch"), c = try await device(sky,Chain(),k0,"Cedar"); await settle([a,b,c]); let k1 = try await changed(a); _ = b
         _ = try await c.visit.connect(try await c.box.join(password:k1.password,k0.salt)); await settle([c],2); CloudFile.clock = { Date().addingTimeInterval(-400*86_400) }; let k2 = try await changed(a); try expect(CloudFile.isOlder(k2.salt,than:k0.salt),"its clock is not slow")
         sky.late = [try a.name]; try await seen(sky); let ring = Chain(); share(ring,k0,k2); let said = await typed(try Gear(sky,ring),k2.password,k0.salt); try expect(said == "connected","the newest key is refused: \(said)")
+    }
+    await test("T-827 a change of the key is not settled over a file that iCloud has a newer one of, also when the old one says that iCloud is off there: what that device edited since counts in full, and once it has the new key the change is settled") {
+        let it = try await Back.make(k0), (sky,a,b,c) = (it.sky,it.a,it.b,it.c); sky.older = [it.name]; let k1 = try await changed(a); await settle([c,a],2)
+        let has = await c.visit.backupPassword(), (ownA,ownC) = (try a.device.saved().own,try c.device.saved().own); try expect(has == k1.password,"C did not follow, so this proves nothing")
+        try expect(ownC.readOnly.isEmpty && ownC.counting.map(\.salt) == [k0.salt],"C settled it over the old file: \(ownC.readOnly.count) keys only read"); try expect(ownA.readOnly.isEmpty && ownA.changedFrom == [k0.salt],"A settled it over the old file: \(ownA.readOnly.count) keys only read")
+        try expect(sky.asked.contains(it.name),"nobody asks for the newer file"); try it.arrives(); sky.older = []; try await seen(sky)
+        for (what,each) in [("C",c),("A",a)] { let begins = await each.visit.cloudHasNews(); try expect(begins,"\(what): no visit begins for the newer file") }; await settle([c,a],2)
+        for (what,each) in [("C",c),("A",a)] { let (edited,trash) = (await it.edited(each),await each.visit.trash().things.map(\.title)); try expect(edited && trash.isEmpty,"\(what): B's edit has no say, in the Trash: \(trash)"); try expect(try !it.isSettled(each),"\(what) settled it before B has the new key") }
+        share(it.ring,k1); await settle([b,c,a],3); try await together([a,b,c],k1,["Alder","Birch","Cedar"],"in the end")
+        for (what,each) in [("A",a),("B",b),("C",c)] { let edited = await it.edited(each); try expect(edited,"\(what) lost B's edit"); try expect(try it.isSettled(each),"\(what): the key before counts for good") }
+    }
+    await test("T-828 a change of the key is settled beside a device that turned iCloud off also while iCloud says nothing of whether its file is the newest") {
+        let it = try await Back.make(k0); it.sky.quiet = [it.name]; _ = try await changed(it.a); await settle([it.c,it.a],2)
+        for (what,each) in [("A",it.a),("C",it.c)] { try expect(try it.isSettled(each),"\(what): the key before counts for good") }
+    }
+    await test("T-829 a newer device file that comes, or that iCloud names, after a visit read the one before and before it settles a change of the key, is waited for: nothing is settled in that visit, and the next one reads it in full") {
+        for comes in [true,false] {
+            let it = try await Back.make(k0), (sky,c) = (it.sky,it.c), when = comes ? "it comes" : "iCloud names it"; let k1 = try await changed(it.a), on = Switch(); sky.asked = []
+            // The daily backups are looked at after the device files, and before the end of the visit.
+            sky.reads = { name in if CloudName.copy(in:name) != nil, !on.on { on.on = true; if comes { try? it.arrives() } else { sky.older = [it.name] } } }
+            await c.sync(); sky.reads = nil; let has = await c.visit.backupPassword(), early = await it.edited(c); try expect(on.on && has == k1.password && !early,"\(when): not in the middle of the visit, so this proves nothing")
+            let own = try c.device.saved().own; try expect(own.readOnly.isEmpty && own.counting.map(\.salt) == [k0.salt],"\(when): C settled it over the file from before"); try expect(comes || sky.asked.contains(it.name),"nobody asks for the newer file")
+            if !comes { try it.arrives(); sky.older = [] }; try await seen(sky); let begins = await c.visit.cloudHasNews(); try expect(begins,"\(when): no visit begins for it"); await c.sync()
+            let (edited,trash) = (await it.edited(c),await c.visit.trash().things.map(\.title)); try expect(edited && trash.isEmpty,"\(when): B's edit has no say, in the Trash: \(trash)")
+            share(it.ring,k1); await settle([it.b,c,it.a],3); for each in [it.a,it.b,c] { try expect(try it.isSettled(each),"\(when): the key before counts for good") }
+        }
+    }
+    await test("T-830 Delete the iCloud Copy does not believe a device file that says iCloud is off there while iCloud has a newer one, or when a newer one came after the visit read it: that device counts, and nothing is erased; when iCloud says nothing of it, the word counts") {
+        for when in ["iCloud names it","it comes in between","iCloud says nothing"] {
+            let it = try await Back.make(k0), (sky,a) = (it.sky,it.a), came = Switch(), b = try it.b.device.saved().device; try await it.c.visit.disconnect(); await a.sync()
+            func ready() async throws {
+                came.on = false; if when == "iCloud names it" { sky.older = [it.name] }; if when == "iCloud says nothing" { sky.quiet = [it.name] }
+                // The daily backups are looked at after the device files, and before the end of the visit.
+                if when == "it comes in between" { try it.goesBack(); try await seen(sky); sky.reads = { name in if CloudName.copy(in:name) != nil, !came.on { came.on = true; try? it.arrives() } } }
+            }
+            try await ready(); let check = await a.visit.eraseCheck(); sky.reads = nil
+            if when == "iCloud says nothing" { try expect(check.mayErase,"\(when): \(check)"); continue }
+            try expect(!check.mayErase && check.devices.map(\.id) == [b] && check.problem == nil,"\(when): the old word counts: \(check)")
+            try await ready(); do { _ = try await a.visit.eraseCloud(); throw Failed(message:"\(when): it erased") } catch let problem as Problem { try expect(problem.message == CloudWords.stillUsed,problem.message) }; sky.reads = nil
+            let on = await a.visit.cloud().on, left = try deviceFiles(sky); try expect(on && left.count == 3,"\(when): something was erased, or iCloud is off: \(left.count) device files")
+        }
+    }
+    await test("T-831 a change that lost does not leave a device that goes on with its key because an older copy of that device's file says that iCloud is off there") {
+        let sky = try Sky(), chain = Chain(), a = try await device(sky,chain,k0,"Alder"), b = try await device(sky,chain,k0,"Birch"), c = try await device(sky,chain,k0,"Cedar"); await settle([a,b,c])
+        let mine = try await changed(b); await settle([c],2); try await c.visit.disconnect(); let name = try c.name, place = sky.url.appendingPathComponent(name), old = try Data(contentsOf:place); try expect(CloudFile.salt(of:old) == mine.salt,"C did not follow, so this proves nothing")
+        _ = try await c.visit.connect(mine); await c.sync(); let newer = try Data(contentsOf:place); try old.write(to:place); sky.older = [name]
+        try FileManager.default.removeItem(at:sky.url.appendingPathComponent(CloudName.keyNote(k0.salt))); try await seen(sky); let won = try await changed(a); await settle([b],2)
+        var has = await b.visit.backupPassword(); try expect(has == mine.password,"B left C behind with \(has == won.password ? "the key that won" : "another key")")
+        try newer.write(to:place); sky.older = []; try await seen(sky); await settle([b,c],2); has = await b.visit.backupPassword(); let (one,two) = (await b.visit.cloud(),await a.visit.cloud())
+        try expect(has == mine.password && (one.older != nil || two.older != nil),"nobody can join them: B says \(one.problem ?? "nothing"), A \(two.problem ?? "nothing")")
+    }
+    await test("T-832 a restored device does not write over its own file in iCloud while iCloud has a newer one, nor over one that came after the visit read the old one, and removes none of an earlier name: what only the newer one has comes back, beside what was made here meanwhile, and Delete the iCloud Copy waits for it") {
+        for (when,forgets) in [("iCloud names it",false),("it comes in between",false),("iCloud names it",true)] {
+            let it = try await Restored.make(k0,forgets:forgets), (sky,b) = (it.sky,it.b), what = "\(when)\(forgets ? ", under an earlier name" : "")", came = Switch()
+            _ = try await b.visit.save(demoCard("Cedar"),adding:[demoPhoto("cedar")]); sky.asked = []
+            if when == "iCloud names it" { sky.older = [it.name] } else { sky.reads = { name in if CloudName.copy(in:name) != nil, !came.on { came.on = true; try? it.arrives() } } }
+            await b.sync(); sky.reads = nil; let there = try? Data(contentsOf:it.place), status = await b.visit.cloud()
+            try expect(there == (came.on ? it.newer : it.old),"\(what): the file was \(there == nil ? "removed" : "written over") unread")
+            if when == "iCloud names it" { try expect(sky.asked.contains(it.name),"\(what): nobody asks for the newer one"); if !forgets { try expect(status.problem == CloudWords.waits && status.unsent,"\(what): the page says \(status.problem ?? "nothing")") }; let check = await b.visit.eraseCheck(); try expect(!check.mayErase && check.problem == CloudWords.ownAway,"\(what): Delete the iCloud Copy would erase it unread: \(check)") }
+            try it.arrives(); sky.older = []; try await seen(sky); let begins = await b.visit.cloudHasNews(); try expect(begins,"\(what): no visit begins for it"); await settle([b,it.a],3)
+            for each in [b,it.a] { let (list,problem) = (await titles(each),await each.visit.cloud().problem); try expect(list == ["Alder","Birch","Cedar","Dogwood"] && problem == nil,"\(what), in the end: \(list), \(problem ?? "nothing")") }
+            try expect(!forgets || !FileManager.default.fileExists(atPath:it.place.path),"\(what): the file of the earlier name stays")
+        }
+    }
+    await test("T-833 a device whose own file in iCloud is not the newest sends nothing and writes over nothing for hours, over locks and new starts, keeps its name, and says so, after two minutes with the way out; once that ends, with the same file or a newer one, it goes on by itself and nothing is lost; when iCloud says nothing of the file there is no wait") {
+        for how in ["the same file","a newer file","iCloud says nothing"] {
+            let clock = Ticks(), it = try await Restored.make(k0,clock:{ clock.next() }), (sky,a) = (it.sky,it.a); var b = it.b; if how == "iCloud says nothing" { sky.quiet = [it.name] } else { sky.older = [it.name] }
+            _ = try await b.visit.save(demoCard("Cedar"),adding:[demoPhoto("cedar")]); let first = try b.device.saved().device; await b.sync(); func isOld() throws -> Bool { try Data(contentsOf:it.place) == it.old }
+            if how == "iCloud says nothing" { try expect(try !isOld() && b.device.saved().device == first,"\(how): it waits, or has another name"); continue }
+            var status = await b.visit.cloud(); try expect(status.problem == CloudWords.waits && status.unsent,"\(how): at first the page says \(status.problem ?? "nothing")")
+            for n in 1...400 {
+                if n%50 == 0 { await b.visit.finish(); if n%100 == 0 { await b.box.leave(); b = try Gear(sky,Chain(),patience:10,before:b,clock:{ clock.next() }) }; b.device.now += 3600; try await b.open(); await b.sync() } else if await b.visit.cloudHasNews() { await b.sync() }
+                if n == 45 || n == 95 { status = await b.visit.cloud(); try expect(status.problem == CloudWords.waitsLong && status.unsent,"\(how), look \(n): the page says \(status.problem ?? "nothing")") }
+            }
+            let own = try b.device.saved(); try expect(try isOld(),"\(how): written over unread"); try expect(own.device == first && own.own.earlier.isEmpty && own.list.count == 3,"\(how): another name, or a change is gone: \(own.list.map(\.title))")
+            if how == "a newer file" { try it.arrives() }; sky.older = []; try await seen(sky); let begins = await b.visit.cloudHasNews(); try expect(begins,"\(how): no visit begins"); await settle([b,a],3); let all = ["Alder","Birch","Cedar"]+(how == "a newer file" ? ["Dogwood"] : [])
+            for each in [b,a] { let (list,now) = (await titles(each),await each.visit.cloud()); try expect(list == all && now.problem == nil && !now.unsent,"\(how), in the end: \(list), \(now.problem ?? "nothing")") }
+            if how == "the same file" { try expect(try b.device.saved().device == first,"\(how): another name for nothing") }
+        }
+    }
+    await test("T-837 turning iCloud off and on again is the way out for a device whose own file does not come, or not the newest: Turn Off touches that file no more than before, the device sends under a new name, once, and is one device in the list of the others; when the file comes late, what only it has comes in, and then it goes; the page advises it only beside an older file, which proves a typed key") {
+        for missing in [false,true] {
+            let clock = Ticks(), it = try await Restored.make(k0,clock:{ clock.next() }), (sky,a) = (it.sky,it.a), what = missing ? "not here" : "older"; var b = it.b; if missing { sky.late = [it.name] } else { sky.older = [it.name] }
+            _ = try await b.visit.save(demoCard("Cedar"),adding:[demoPhoto("cedar")]); let first = try b.device.saved().device; await b.sync(); var status = await b.visit.cloud(); try expect(status.problem == CloudWords.waits,"\(what): at first the page says \(status.problem ?? "nothing")")
+            for _ in 0..<60 { if await b.visit.cloudHasNews() { await b.sync() } }; status = await b.visit.cloud(); try expect(status.problem == (missing ? CloudWords.waits : CloudWords.waitsLong) && CloudWords.waitsLong.hasSuffix("or turn iCloud off here and on again."),"\(what): the page says \(status.problem ?? "nothing")")
+            func isOld() throws -> Bool { try Data(contentsOf:it.place) == it.old }
+            try await b.visit.disconnect(); try expect(try isOld(),"\(what): Turn Off wrote over it"); _ = try await b.visit.connect(k0); let second = try b.device.saved().device; try expect(second != first,"\(what): it has the same name and waits on")
+            await settle([b,a],3); status = await b.visit.cloud(); var (list,rows) = (await titles(a),await a.visit.devices()); try expect(list == ["Alder","Birch","Cedar"] && status.problem == nil && !status.unsent && rows.count == 2,"\(what): A has \(list) and \(rows.count) devices, B says \(status.problem ?? "nothing")")
+            await b.visit.finish(); await b.box.leave(); b = try Gear(sky,Chain(),patience:10,before:b,clock:{ clock.next() }); try await b.open(); try await jot(b,"Cedar","more"); for _ in 0..<60 { if await b.visit.cloudHasNews() { await b.sync() } }; await settle([b,a],2)
+            var own = try b.device.saved(); let there = await a.visit.items().first { $0.title == "Cedar" }?.fields[.notes]; try expect(try isOld() && own.device == second && own.own.earlier == [first] && there == "more","\(what): the old file was touched, another name, or the next change was not sent")
+            try it.arrives(); (sky.late,sky.older) = ([],[]); try await seen(sky); let begins = await b.visit.cloudHasNews(); try expect(begins,"\(what): no visit begins for it"); await settle([b,a],3); own = try b.device.saved(); rows = await a.visit.devices()
+            for each in [b,a] { let items = await each.visit.items(); list = items.map(\.title).sorted(); try expect(list == ["Alder","Birch","Cedar","Dogwood"] && items.allSatisfy { $0.question == nil } && items.first { $0.title == "Birch" }?.fields[.notes] == "before the restore","\(what), once it came: \(list)") }
+            try expect(own.device == second && rows.count == 2 && !FileManager.default.fileExists(atPath:it.place.path) && b.ids.count == 4,"\(what), once it came: another name, \(rows.count) devices, \(b.ids.count) pictures, or the old file stays")
+        }
+    }
+    await test("T-840 iCloud may say for a moment around every save that a device's own file is not the newest: many times over the device keeps its name, every change is sent, nothing asks, and turning iCloud off and on in between takes no new name once the file is the newest") {
+        let sky = try Sky(), chain = Chain(), a = try await device(sky,chain,k0,"Alder"), b = try await device(sky,chain,k0,"Birch"); await settle([a,b]); let name = try b.name, first = try b.device.saved().device
+        for n in 1...20 {
+            if n%2 == 0 { sky.older = [name] }; try await jot(b,"Birch","words \(n)"); await b.sync(); if n%2 == 1 { sky.older = [name] }
+            await b.sync(); if n%3 == 0 { try await jot(a,"Alder","words \(n)"); await a.sync() }; await b.sync(); sky.older = []; if n%7 == 0 { try await b.visit.disconnect(); _ = try await b.visit.connect(k0) }
+            await settle([b,a],2); let (items,own,rows) = (await a.visit.items(),try b.device.saved(),await a.visit.devices()), status = await b.visit.cloud()
+            try expect(own.device == first && own.own.earlier.isEmpty && rows.count == 2,"save \(n): another name"); try expect(items.first { $0.title == "Birch" }?.fields[.notes] == "words \(n)" && items.allSatisfy { $0.question == nil } && status.problem == nil && !status.unsent,"save \(n): not sent, or it asks: \(status.problem ?? "nothing")")
+        }
+    }
+    await test("T-841 while nothing is to be sent, a device whose own file is not the newest says nothing and begins no visit again and again; the next change waits") {
+        let clock = Ticks(), it = try await Restored.make(k0,clock:{ clock.next() }), (sky,b) = (it.sky,it.b); sky.older = [it.name]; await b.sync(); let from = clock.now; var visits = 0
+        for _ in 0..<80 { if await b.visit.cloudHasNews() { visits += 1; await b.sync() } }; await b.sync()
+        var status = await b.visit.cloud(); try expect(clock.now-from > 200 && status.problem == nil && !status.unsent && visits < 3,"it says \(status.problem ?? "nothing"), unsent \(status.unsent), \(visits) visits")
+        _ = try await b.visit.save(demoCard("Cedar"),adding:[]); await b.sync(); status = await b.visit.cloud(); let there = try Data(contentsOf:it.place); try expect(status.problem == CloudWords.waits && status.unsent && there == it.old,"after a change it says \(status.problem ?? "nothing")")
+    }
+    await test("T-843 a daily backup of this device is not written over or removed while iCloud names a newer one: not when the day's backup is made, not when the key changes, and not when it moves with an earlier name; once it is the newest all of it goes on") {
+        let sky = try Sky(), chain = Chain(), a = try await device(sky,chain,k0,"Alder"); var b = try await device(sky,chain,k0,"Birch"); await settle([a,b]); let mine = try b.device.saved().device, copy = CloudName.copy(mine,CloudName.day(b.device.now)), place = sky.url.appendingPathComponent(copy), old = try Data(contentsOf:place); func isOld() -> Bool { (try? Data(contentsOf:place)) == old }
+        sky.older = [copy]; _ = try await b.visit.save(demoCard("Cedar"),adding:[]); await b.sync(); try expect(isOld(),"the day's backup was written over unread")
+        let k1 = try await changed(b); await b.sync(); try expect(isOld(),"sealed again unread"); let there = try Data(contentsOf:sky.url.appendingPathComponent(try b.name)); try expect(CloudFile.salt(of:there) == k1.salt,"its file waits for a daily backup")
+        // The Keychain knows more than the vault, so the device takes a new name, and its file goes. The new name has a backup of the day.
+        await b.box.leave(); b.device.note = KeychainNote(device:mine,count:try b.device.saved().count+50); b = try Gear(sky,chain,before:b); try await b.open(); _ = try await b.visit.save(demoCard("Dogwood"),adding:[]); await settle([b,a],3)
+        let next = try b.device.saved().device; try expect(next != mine && !FileManager.default.fileExists(atPath:sky.url.appendingPathComponent(CloudName.device(mine)).path),"no new name, so this proves nothing"); try expect(isOld(),"removed with the earlier name, unread")
+        sky.older = []; try await seen(sky); await settle([b,a],3); let salt = CloudFile.salt(of:try Data(contentsOf:place)), (list,status) = (await titles(a),await b.visit.cloud()); try expect(salt == k1.salt && list == ["Alder","Birch","Cedar","Dogwood"] && status.problem == nil,"in the end: \(list), \(status.problem ?? "nothing"), or not sealed again"); try expect(try b.device.saved().own.counting.isEmpty,"the key before counts for good")
+    }
+    await test("T-838 Delete the iCloud Copy refuses, however long it takes, while a file of this device, under the name it has or an earlier one, is named by iCloud and not here, or here and not the newest; it asks for the file, and works once that was read") {
+        for forgets in [false,true] { for missing in [true,false] {
+            let clock = Ticks(), it = try await Restored.make(k0,forgets:forgets,clock:{ clock.next() }), (sky,b) = (it.sky,it.b), what = "\(missing ? "not here" : "older")\(forgets ? ", an earlier name" : "")"
+            try await it.a.visit.disconnect(); if missing { sky.late = [it.name] } else { sky.older = [it.name] }; sky.asked = []
+            let from = clock.now; for n in 0..<60 { let check = await b.visit.eraseCheck(); try expect(!check.mayErase && (check.problem == CloudWords.ownAway || n == 0 && check.problem != nil),"\(what), look \(n): \(check)") }; try expect(clock.now-from > 130 && sky.asked.contains(it.name),"\(what): too short, or nobody asks for it")
+            do { _ = try await b.visit.eraseCloud(); throw Failed(message:"\(what): it erased") } catch let problem as Problem { try expect(problem.message == CloudWords.ownAway,problem.message) }
+            let on = await b.visit.cloud().on; try expect(on && FileManager.default.fileExists(atPath:it.place.path),"\(what): something was erased, or iCloud is off")
+            try it.arrives(); (sky.late,sky.older) = ([],[]); try await seen(sky); await settle([b],2); let list = await titles(b), check = await b.visit.eraseCheck(); try expect(list == ["Alder","Birch","Dogwood"] && check.mayErase,"\(what), once it came: \(list), \(check)")
+            _ = try await b.visit.eraseCloud(); let left = try deviceFiles(sky), kept = await titles(b); try expect(left.isEmpty && kept == list,"\(what): \(left.count) files left, \(kept)")
+        } }
+    }
+    await test("T-834 a device whose change of the key ended after its note, before its own file had the new key, goes on by itself after a Start Over elsewhere that ended before its key was kept: it writes its file with its key and does not wait for good") {
+        for early in [true,false] {
+            let sky = try Sky(), chain = Chain(), a = try await device(sky,chain,k0,"Alder"), c = try await device(sky,Chain(),k0,"Cedar"); await settle([a,c]); let k1 = try await a.box.newKey(), place = sky.url.appendingPathComponent(try a.name)
+            var b = a
+            if early { try await a.visit.changeKey(k1); sky.writesLeft = 1; await a.sync(); sky.writesLeft = nil } else {
+                // Its file may not be written yet: it has a copy from Get My Items, and waits for the file of C.
+                var json = try a.device.json(); json[["items",0,"text",0,"copies"]] = .list([Mark(count:1,device:UUID()).json]); await a.box.leave(); try a.device.put(json); b = try Gear(sky,chain,patience:10,before:a); try await b.open()
+                sky.late = [try c.name]; try await b.visit.changeKey(k1); await b.sync()
+            }
+            try expect(FileManager.default.fileExists(atPath:sky.url.appendingPathComponent(CloudName.keyNote(k0.salt)).path) && CloudFile.salt(of:try Data(contentsOf:place)) == k0.salt,"early \(early): it did not end in between, so this proves nothing")
+            await b.box.leave(); try await aside(sky); sky.late = []; try await seen(sky); let again = try Gear(sky,chain,before:b); try await again.open(); await settle([again],4)
+            let status = await again.visit.cloud(), salt = (try? Data(contentsOf:sky.url.appendingPathComponent(try again.name))).flatMap(CloudFile.salt)
+            try expect(status.problem == nil && status.on && salt == k1.salt,"early \(early): it says \(status.problem ?? "nothing"), and its file has \(salt == nil ? "no key" : "another key")")
+        }
+    }
+    await test("T-835 two devices on two keys, where the older key was changed to one that the device with the newer key knows and the other does not: nobody is sent to a device that offers nothing, and typing the newer key joins them; nobody is asked for the key of a device that turned iCloud off") {
+        for (had,off) in [(true,false),(false,false),(true,true)] {
+            let sky = try Sky(), m = try CloudFile.new(); try await Task.sleep(for:.milliseconds(5)); let k1 = try CloudFile.new(), next = try CloudFile.new(), ring = Chain(), a = try await device(sky,Chain(),m,"Alder"), b = try await device(sky,ring,had ? m : k1,"Birch"); await settle([a,b])
+            _ = try await a.visit.connect(k1); await a.sync(); _ = try await a.visit.connect(m); if had { _ = try await b.visit.connect(k1) }; await settle([a,b],2)
+            let note = sky.url.appendingPathComponent(CloudName.keyNote(m.salt)); try FileManager.default.createDirectory(at:note.deletingLastPathComponent(),withIntermediateDirectories:true); try CloudFile.seal(.object(["next":.data(next.salt)]),m).write(to:note)
+            ring.all.removeAll { $0.salt == m.salt }; if had { share(ring,next) }; try await seen(sky); await settle([a,b],2)
+            let (one,two) = (await a.visit.cloud(),await b.visit.cloud()), say = "had \(had): A says \(one.problem ?? "nothing") and \(one.older == nil ? "offers nothing" : "offers to connect"), B \(two.problem ?? "nothing") and \(two.older == nil ? "offers nothing" : "offers to connect")"
+            if had { let c = try await device(sky,ring,k1,"Cedar"); await settle([a,b,c],2); try await c.visit.disconnect(); try await b.visit.disconnect(); await a.sync(); let alone = await a.visit.cloud(); try expect(alone.problem == nil && alone.older == nil && !alone.keyChanged,"asked for a key that nobody uses: \(alone.problem ?? "nothing")"); continue }
+            func sends(_ status: CloudStatus) -> Bool { [CloudWords.split,CloudWords.stillOld].contains(status.problem) }
+            try expect(one.older != nil || two.older != nil,say); try expect((!sends(one) || two.older != nil) && (!sends(two) || one.older != nil),"sent to a device that offers nothing, "+say)
+            _ = try await a.visit.connect(try await a.box.join(password:k1.password,m.salt)); await settle([a,b],4); try await together([a,b],k1,["Alder","Birch"],"had \(had), after it was typed")
+        }
+    }
+    await test("T-836 a device file that iCloud names for the first time during a visit, sealed with the key before, holds up the settling of a change of the key: nothing is settled in that visit, the next one reads the file in full, and in the end it is settled") {
+        for comes in [true,false] {
+            let sky = try Sky(), chain = Chain(), ring = Chain(), when = comes ? "it comes" : "iCloud names it", a = try await device(sky,chain,k0,"Alder"), c = try await device(sky,chain,k0,"Cedar"); await settle([a,c])
+            // A and C have never heard of D, which edited Alder.
+            let d = try await device(sky,ring,k0,"Dogwood"); var alder = await d.visit.items().first { $0.title == "Alder" }!; alder.fields[.notes] = "words of D"; _ = try await d.visit.save(alder,adding:[]); await d.sync()
+            let place = sky.url.appendingPathComponent(try d.name), file = try Data(contentsOf:place), name = try d.name; try FileManager.default.removeItem(at:place); try await seen(sky)
+            let k1 = try await changed(a), on = Switch(); func isSettled(_ gear: Gear) throws -> Bool { let own = try gear.device.saved().own; return own.counting.isEmpty && own.changedFrom.isEmpty }
+            sky.reads = { each in if CloudName.copy(in:each) != nil, !on.on { on.on = true; if !comes { sky.late = [name] }; try? file.write(to:place) } }
+            await c.sync(); sky.reads = nil; let has = await c.visit.backupPassword(), early = await titles(c); try expect(on.on && has == k1.password && !early.contains("Dogwood"),"\(when): not in the middle of the visit, so this proves nothing")
+            let own = try c.device.saved().own; try expect(own.readOnly.isEmpty && own.counting.map(\.salt) == [k0.salt],"\(when): C settled it beside a file that it never looked at")
+            sky.late = []; try await seen(sky); let begins = await c.visit.cloudHasNews(); try expect(begins,"\(when): no visit begins for it"); await settle([c,a],2)
+            for each in [c,a] { let (words,trash) = (await each.visit.items().first { $0.title == "Alder" }?.fields[.notes],await each.visit.trash().things.map(\.title)); try expect(words == "words of D" && trash.isEmpty,"\(when): D's edit has no say, in the Trash: \(trash)") }
+            share(ring,k1); await settle([d,a,c],3); try await together([a,c,d],k1,["Alder","Cedar","Dogwood"],"\(when), in the end")
+            for each in [a,c,d] { try expect(try isSettled(each),"\(when): the key before counts for good") }
+        }
+    }
+    await test("T-845 a daily backup of an earlier name does not move onto one of the same day that is not here, or not the newest: both stay, also after the file of the earlier name went, and nothing waits for them") {
+        for missing in [false,true] {
+            let sky = try Sky(), chain = Chain(), a = try await device(sky,chain,k0,"Alder"), what = missing ? "not here" : "older"; var b = try await device(sky,chain,k0,"Birch"); await settle([a,b]); let mine = try b.device.saved().device, day = CloudName.day(b.device.now), from = sky.url.appendingPathComponent(CloudName.copy(mine,day)), old = try Data(contentsOf:from)
+            // The Keychain knows more than the vault, so the device takes a new name. Its earlier file stays until the new name has a backup too.
+            sky.older = [CloudName.device(mine)]; await b.box.leave(); b.device.note = KeychainNote(device:mine,count:try b.device.saved().count+50); b = try Gear(sky,chain,before:b); try await b.open(); _ = try await b.visit.save(demoCard("Cedar"),adding:[]); await settle([b,a],2)
+            let copy = CloudName.copy(try b.device.saved().device,day), to = sky.url.appendingPathComponent(copy), there = try Data(contentsOf:to); try expect(there != old && FileManager.default.fileExists(atPath:from.path),"\(what): no second backup of the day, so this proves nothing")
+            if missing { try FileManager.default.removeItem(at:to); (sky.older,sky.ghosts) = ([],[copy]) } else { sky.older = [copy] }; try await seen(sky); await settle([b,a],2)
+            try expect(try !deviceFiles(sky).contains(CloudName.device(mine)),"\(what): the file of the earlier name stays"); try expect((try? Data(contentsOf:from)) == old,"\(what): the backup of the earlier name was moved or removed"); try expect(missing ? !FileManager.default.fileExists(atPath:to.path) : (try Data(contentsOf:to)) == there,"\(what): something lies in its place")
+            if missing { try there.write(to:to); sky.ghosts = [] }; sky.older = []; try await seen(sky); _ = try await b.visit.save(demoCard("Dogwood"),adding:[]); await settle([b,a],2); let (list,status,copies) = (await titles(a),await b.visit.cloud(),await b.visit.copies()); try expect(list == ["Alder","Birch","Cedar","Dogwood"] && status.problem == nil && !status.unsent && copies.count == 2,"\(what), in the end: \(list), \(status.problem ?? "nothing"), \(copies.count) backups")
+        }
+    }
+    await test("T-846 the oldest daily backup beyond 30 is not removed while iCloud names a newer one of it, and goes on a later day") {
+        let sky = try Sky(), b = try await device(sky,Chain(),k0,"Birch"), mine = try b.device.saved().device, first = CloudName.copy(mine,CloudName.day(b.device.now)); func has() -> Bool { FileManager.default.fileExists(atPath:sky.url.appendingPathComponent(first).path) }
+        func day(_ n: Int) async throws { b.device.now += 86_400; try await jot(b,"Birch","day \(n)"); await b.sync() }
+        for n in 1...29 { try await day(n) }; var count = await b.visit.copies().count; try expect(count == 30 && has(),"\(count) backups after 30 days")
+        sky.older = [first]; try await day(30); try expect(has(),"removed while iCloud names a newer one"); sky.older = []; try await day(31); count = await b.visit.copies().count; try expect(!has() && count == 30,"it stays for good: \(count) backups")
     }
     await test("T-740 a picture that lies in two folders of a Start Over comes from the one that iCloud brings") {
         let sky = try Sky(), chain = Chain(), a = try await device(sky,chain,k0,"Alder"), picture = try files(sky).keys.first { CloudName.photo(in:$0) != nil }!, id = CloudName.photo(in:picture)!, data = try files(sky)[picture]!; _ = a

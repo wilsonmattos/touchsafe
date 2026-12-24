@@ -38,6 +38,7 @@ final class CloudBox: CloudService, @unchecked Sendable {
     private var idle: Set<Data> = []                // keys whose note names the key itself, and so says nothing, see noteNext
     // For how long this app has looked, also over a lock, and since when each of these keys is waited for, see overdue
     private var total: TimeInterval = 0, since: [Data:TimeInterval] = [:]
+    private var ownWait: TimeInterval?             // the same for a file of this device that holds its sending up, see waitsLong
     private var leads: [Data:Data] = [:]            // this device's own key and the one that won over it, see follows
     private var opened: [Data:Data] = [:]           // a password and a note that were tried, as a fingerprint, and the salt in it. Empty: it does not open
 
@@ -144,6 +145,47 @@ final class CloudBox: CloudService, @unchecked Sendable {
         await run { [self] in
             guard let folder = sight.folder() else { return [:] }
             return names.reduce(into:[:]) { if sight.copy(folder.appendingPathComponent($1)) != .missing { $0[$1] = stamp(folder.appendingPathComponent($1)) } }
+        }
+    }
+    // The device files at the top that are not what was read: another one is here by now, iCloud names a newer one, or nobody has
+    // looked at it yet, because iCloud named it just now. One that is not here is asked for.
+    func changed(since read: [String:Stamp]) async -> Set<String> {
+        await run { [self] in
+            guard let folder = sight.folder() else { return Set(read.keys) }
+            return names(folder).filter { CloudName.device(in:$0) != nil }.union(read.keys).filter { name in
+                let url = folder.appendingPathComponent(name), copy = sight.copy(url)
+                if copy == .missing || copy == .older { sight.fetch(url); return true }
+                return stamp(url) != read[name]
+            }
+        }
+    }
+    // Whether iCloud names a file that it has not brought, or a newer one than the one that is here. It is asked for.
+    private func isAway(_ folder: URL,_ name: String) -> Bool {
+        let url = folder.appendingPathComponent(name), copy = sight.copy(url)
+        guard copy == .older || copy == .missing && names(folder).contains(name) else { return false }
+        sight.fetch(url)
+        return true
+    }
+    // The same for a device that turns iCloud on. Its list gets a moment, as in join.
+    func isAway(_ name: String) async -> Bool {
+        for _ in 0..<10 where await !run({ self.gathered || self.sight.folder() == nil }) { try? await Task.sleep(for:.seconds(min(pace,0.2))) }
+        return await run { [self] in sight.folder().map { isAway($0,name) } ?? false }
+    }
+    // Whether a file of this device may be written over or removed: not one that came since it was read, and never while iCloud names
+    // a newer one or has not brought it, as on a device that was restored. That one may be the only place that has an item.
+    func mayReplace(_ name: String,_ read: Stamp?) async -> Bool {
+        await run { [self] in
+            guard let folder = sight.folder() else { return true }       // the write says why
+            let url = folder.appendingPathComponent(name)
+            return !isAway(folder,name) && (sight.copy(url) == .missing || stamp(url) == read)       // another one is read by the next visit
+        }
+    }
+    // Whether this device has waited for a newer file of its own for two minutes of looking, also over locks. Only for the words on the page: the
+    // wait itself has no end, and nothing else is decided by this.
+    func waitsLong(_ waits: Bool) async -> Bool {
+        await run { [self] in
+            ownWait = waits ? ownWait ?? total : nil
+            return ownWait.map { total-$0 >= longest } ?? false
         }
     }
     // As a new file beside it first, outside the folder that iCloud sends, read back, and then put in its place in one step.
@@ -557,8 +599,9 @@ final class CloudBox: CloudService, @unchecked Sendable {
     // What became of the Recovery Key of a connected device, in a Start Over or in Change Recovery Key elsewhere.
     // `behind`: a Start Over set it aside, or a key that came after it. `waits`: something that was set aside is not here yet, so it
     // cannot tell. `next`: the salt of the key that another device changed it to, once that key is known to exist.
+    // `named`: that salt also while nothing shows that the key exists.
     // `aside`: a Start Over set device files aside, here or on another device. `over`: the keys that it set aside, by a file or a note.
-    struct Fate: Equatable, Sendable { var behind = false, waits = false, next: Data?, aside = false, over: Set<Data> = [] }
+    struct Fate: Equatable, Sendable { var behind = false, waits = false, next: Data?, named: Data?, aside = false, over: Set<Data> = [] }
     // `before`: the keys this device had, by their salts
     func fate(of secret: CloudSecret,_ mine: Set<UUID>,before: Set<Data>) async -> Fate {
         await run { [self] in
@@ -576,11 +619,11 @@ final class CloudBox: CloudService, @unchecked Sendable {
             // Its key was changed to one that is nowhere, and a device file here has a newer key that this device never had: it
             // may be a later one, and the person types it. A device with that key takes this one for an old one, see below.
             let foreign = past.tops.subtracting(before).subtracting(past.aside).contains { CloudFile.isOlder(secret.salt,than:$0) }
-            let next = (nexts[secret.salt] ?? heard[secret.salt]).flatMap { $0 != secret.salt && (followed($0,past,after:secret.salt) != .no || foreign) ? $0 : nil }
+            let named = (nexts[secret.salt] ?? heard[secret.salt]).flatMap { $0 != secret.salt ? $0 : nil }, next = named.flatMap { followed($0,past,after:secret.salt) != .no || foreign ? $0 : nil }
             let behind = isBehind(secret.salt,past)
             // Its own file there says it for certain, so that one is waited for as long as it takes. The others for a while.
             let waits = !behind && (!past.late.isDisjoint(with:mine) || (late || !past.late.isEmpty && !chain(secret.salt).isEmpty) && looked < longest)
-            return Fate(behind:behind,waits:waits,next:next,aside:!past.aside.isEmpty || !past.late.isEmpty,over:past.aside.union(past.noted))
+            return Fate(behind:behind,waits:waits,next:next,named:named,aside:!past.aside.isEmpty || !past.late.isEmpty,over:past.aside.union(past.noted))
         }
     }
     private func pastNow(_ folder: URL) -> Past {
@@ -798,7 +841,8 @@ final class CloudBox: CloudService, @unchecked Sendable {
     // to one of `made`, the keys of this device, so that it takes the place of nothing anymore. `used`: a device file that is here has it or
     // one after it, and no other device goes on with `own`, the key of this one. Not while the notes break off at a key whose note
     // cannot be read: that one was changed, and nobody is asked for a key that was, or that this device can have gone past.
-    // One that turned iCloud off there does not, as its file says. A file that cannot be read counts as one that does.
+    // One that turned iCloud off there does not, as its file says. A file that cannot be read counts as one that does, and so does
+    // one of which iCloud has a newer one: the device may be on again.
     // `others` are not such a device: this one by all its names, and those that were removed.
     func named(_ salt: Data,after old: Data,_ own: CloudSecret,_ made: Set<Data>,_ others: Set<UUID>,_ earlier: [CloudSecret]) async -> (over: Bool,used: Bool) {
         await run { [self] in
@@ -806,7 +850,8 @@ final class CloudBox: CloudService, @unchecked Sendable {
             let past = pastNow(folder); _ = last(salt,after:old,folder,past,earlier)       // it reads the notes on the way
             let followed = names(folder).contains { name in
                 guard let device = CloudName.device(in:name), !others.contains(device), self.salt(folder,name) == own.salt else { return false }
-                guard let data = try? readLimited(folder.appendingPathComponent(name)), case .json(let json) = CloudFile.open(data,key:own.key) else { return true }
+                let url = folder.appendingPathComponent(name)
+                guard sight.copy(url) != .older, let data = try? readLimited(url), case .json(let json) = CloudFile.open(data,key:own.key) else { return true }
                 return json.fields?["off"] != .bool(true)
             }
             let line = chain(salt).union([salt])

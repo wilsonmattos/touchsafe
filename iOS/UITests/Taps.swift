@@ -167,14 +167,17 @@ final class Taps: Hands {
             app.terminate(); app.resetAuthorizationStatus(for:.photos)
         }
     }
-    func testSettings() {
+    func testSettings() throws {
         func brightness() -> CGFloat {
             var pixel = [UInt8](repeating:0,count:4); let image = XCUIScreen.main.screenshot().image.cgImage!
             CGContext(data:&pixel,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!.draw(image,in:CGRect(x:0,y:0,width:1,height:1))
             return CGFloat(pixel[0])/255
         }
         open(); wait(app.buttons["Settings"],"Settings"); press("Settings"); wait(app.buttons["Match System"],"the choice"); sleep(1); keep("1settings"); measure("settings")
-        XCTAssert(app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'Version 1.0'")).firstMatch.exists || spoken().contains("Version 1.0"),"no version")
+        // The version the project names, so that no release makes this out of date.
+        let project = try String(contentsOf:URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("../TouchSafe.xcodeproj/project.pbxproj"),encoding:.utf8)
+        let version = String(try XCTUnwrap(project.firstMatch(of:/MARKETING_VERSION = ([0-9.]+);/),"the project names no version").1)
+        XCTAssert(spoken().contains("Version \(version)"),"not the version \(version)")
         press("Dark"); sleep(1); keep("2dark"); let dark = brightness(); press("Light"); sleep(1); let light = brightness(); XCTAssert(dark < 0.35 && light > 0.65,"dark \(dark), light \(light)")
         press("Dark"); press("Done"); sleep(1); XCTAssertLessThan(brightness(),0.35); open(); wait(row("Harbor Bank"),"the list"); sleep(1); keep("3remembered"); XCTAssertLessThan(brightness(),0.35,"forgotten")
         press("Settings"); wait(app.buttons["Match System"],"the choice"); press("Match System"); XCTAssert(app.buttons["Match System"].isSelected); press("Done"); sleep(1); XCTAssertGreaterThan(brightness(),0.65,"it does not follow the system")
@@ -227,8 +230,8 @@ final class Taps: Hands {
         let seen = try read(); note("switcher: \(seen.replacingOccurrences(of:"\n",with:" | "))")
         XCTAssert(seen.contains("TouchSafe"),"the app is not in the picture")
         // The search: the app's own page, which must be behind the cover even when it is already empty.
-        XCTAssert(before.contains("Searchcards"),"the reader misses the search: \(before)")
-        for word in ["Harbor","Northwind","4821","1007","Searchcards"] { XCTAssertFalse(seen.contains(word),"the app switcher shows \(word)") }
+        XCTAssert(before.contains("Searchyouritems"),"the reader misses the search: \(before)")
+        for word in ["Harbor","Northwind","4821","1007","Searchyouritems"] { XCTAssertFalse(seen.contains(word),"the app switcher shows \(word)") }
         app.activate(); wait(row("Harbor Bank"),"the list again")
         open("full","photo"); sleep(3); switcher(); keep("2switcher-picture")
         let picture = try read(); XCTAssertFalse(picture.contains("4539") || picture.contains("Harbor"),"the app switcher shows the picture")

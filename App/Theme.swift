@@ -84,9 +84,9 @@ enum Metrics {
 extension View {
     func column() -> some View { frame(maxWidth:Metrics.column).frame(maxWidth:.infinity) }
     func paper() -> some View { background(Theme.paper.ignoresSafeArea()) }
-    // What scrolls fades out above it, without a line.
-    func fade(_ ground: Color,shown: Bool = true) -> some View {
-        overlay(alignment:.top) { if shown { LinearGradient(colors:[ground.opacity(0),ground],startPoint:.top,endPoint:.bottom).frame(height:18).offset(y:-18).allowsHitTesting(false).accessibilityHidden(true) } }
+    // What scrolls fades out above it, or below a row at the top, without a line.
+    func fade(_ ground: Color,shown: Bool = true,below: Bool = false,height: CGFloat = 18) -> some View {
+        overlay(alignment:below ? .bottom : .top) { if shown { LinearGradient(colors:[ground.opacity(0),ground],startPoint:below ? .bottom : .top,endPoint:below ? .top : .bottom).frame(height:height).offset(y:below ? height : -height).allowsHitTesting(false).accessibilityHidden(true) } }
     }
     // A white group on the ground.
     func slab(_ corner: CGFloat = Metrics.corner) -> some View {
